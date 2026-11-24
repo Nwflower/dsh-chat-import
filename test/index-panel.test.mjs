@@ -336,6 +336,46 @@ test('REQ-41 /api-import/sessions 流式：超大库按 STREAM_CHUNK 分块交�
   assert.equal(after, N)
 })
 
+test('/api-import/sessions：fresh: true 绕过 30s 进程内扫描缓存，立即发现新落盘会话', async () => {
+  const root = hostAbs('D:/demo/claude/projects-fresh')
+  const proj = root + '/proj-a'
+  const tree = {
+    [root]: 'dir',
+    [proj]: 'dir',
+    [proj + '/s1.jsonl']: [
+      JSON.stringify({ sessionId: 's1', type: 'user', cwd: proj, message: { role: 'user', content: '第一条' } }),
+      JSON.stringify({ sessionId: 's1', type: 'assistant', message: { role: 'assistant', content: 'ok' } }),
+    ].join('\n'),
+  }
+  const { ctx, webRoutes } = makeCtx(tree)
+  apply(ctx)
+  const route = webRoutes.find((r) => r.path === '/api-import/sessions')
+  const invoke = async (body) => {
+    const req = { async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }
+    const res = { status: null, headers: null, body: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.body = b } }
+    await route.handler(req, res)
+    return { res, data: JSON.parse(res.body) }
+  }
+
+  // 首轮扫描：命中 1 条并填充 30s 进程内缓存
+  const first = await invoke({ source: 'claude-code', path: root })
+  assert.equal(first.data.ok, true)
+  assert.deepEqual(first.data.sessions.map((s) => s.sessionId), ['s1'])
+
+  // 立即新增第二条文件：不带 fresh 命中缓存仍只有 s1
+  tree[proj + '/s2.jsonl'] = [
+    JSON.stringify({ sessionId: 's2', type: 'user', cwd: proj, message: { role: 'user', content: '第二条' } }),
+    JSON.stringify({ sessionId: 's2', type: 'assistant', message: { role: 'assistant', content: 'ok' } }),
+  ].join('\n')
+  const cached = await invoke({ source: 'claude-code', path: root })
+  assert.deepEqual(cached.data.sessions.map((s) => s.sessionId), ['s1'])
+
+  // 手动刷新带 fresh: true：清掉进程内缓存立即扫到 s2
+  const fresh = await invoke({ source: 'claude-code', path: root, fresh: true })
+  assert.equal(fresh.data.ok, true)
+  assert.deepEqual(fresh.data.sessions.map((s) => s.sessionId).sort(), ['s1', 's2'])
+})
+
 test('REQ-41 /api-import/prefs：settings 缺席回退默认；在场时读/写走 fenced 路由（revision 冲突保护）', async () => {
   const invoke = async (route, body) => {
     const req = { async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }

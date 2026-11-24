@@ -215,6 +215,31 @@
           return false;
         }
       };
+      // 斜杠命令 /import 的裸触发装饰：不带参数执行 /import（菜单点击或直接回车）时
+      // 直接打开右侧栏「导入会话」面板；带参数（/import <path>）仍走宿主导入命令。
+      // commandUi 为可选服务，旧宿主未提供时不挂载、不影响插件激活。
+      if (typeof ctx.inject === "function") {
+        ctx.inject(["commandUi"], (cmdUiCtx) => {
+          const commandUi = cmdUiCtx.get("commandUi");
+          if (!commandUi || typeof commandUi.decorate !== "function") return;
+          cmdUiCtx.effect(() => commandUi.decorate({
+            name: "import",
+            available: () => {
+              try {
+                const face = ctx.get("sidebarRight");
+                return !!(face && typeof face.openTab === "function");
+              } catch (_) {
+                // sidebarRight 暂不可用（无挂载会话或正在重载）：退回宿主 /import 用法提示
+                return false;
+              }
+            },
+            ui: {
+              kind: "action",
+              run: () => { openNativeImportTab(); },
+            },
+          }), "dsh-chat-import: /import 裸触发打开侧栏导入面板");
+        });
+      }
       // 裸 slots.register 要求槽在 apply 期已被 ui-sidebar 声明，advanced shell 下
       // 声明时序不保证先于本插件 -> fiber 抛错、renderer boot 判失败（白屏）。
       // slots.inject 挂起等声明就绪（官方 ui-cordis / dsh-community-market 同款）。

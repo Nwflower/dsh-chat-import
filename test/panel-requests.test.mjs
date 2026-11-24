@@ -70,8 +70,10 @@ test('postJson：可换解析器（扫描走 Worker 解析 parsePanelResponse）
   const postJson = makePostJson(async () => fakeResponse(200, 'ignored'))
   const r = await postJson('/p', {}, async () => ({ ok: true, via: 'custom' }))
   assert.deepEqual(r.data, { ok: true, via: 'custom' })
-  assert.match(source, /postJson\("\/api-import\/sessions", \{ source, query, epoch, after \}, parsePanelResponse\)/,
+  assert.match(source, /postJson\("\/api-import\/sessions",[^\n]*\{ source, query, epoch, after \}, parsePanelResponse\)/,
     '扫描轮询仍走 Worker 解析')
+  assert.match(source, /fresh && after === 0 \? \{ source, query, epoch, after, fresh: true \}/,
+    '手动刷新首帧应带 fresh: true 绕过进程内扫描缓存')
 })
 
 test('历史面板三个动作共用 runAction：结束后解除忙碌并关闭确认框（含清理上传暂存）', () => {
@@ -87,4 +89,10 @@ test('历史面板三个动作共用 runAction：结束后解除忙碌并关闭�
   assert.match(panel, /const runPurge = \(body\) => runAction\("\/api-import\/purge"/)
   assert.match(panel, /const runCleanup = \(\) => runAction\("\/api-import\/workspaces\/cleanup"/)
   assert.match(panel, /const runStagingCleanup = \(\) => runAction\("\/api-import\/uploads"/)
+})
+
+test('客户端注册 /import 裸触发装饰：无参打开侧栏面板，依赖 commandUi 可选注入', () => {
+  assert.match(source, /ctx\.inject\(\["commandUi"\]/, '通过可选服务 commandUi 延迟挂载')
+  assert.match(source, /commandUi\.decorate\(\{[\s\S]*?name:\s*"import"[\s\S]*?kind:\s*"action"[\s\S]*?openNativeImportTab\(\)/,
+    '裸执行 /import 时调用 openNativeImportTab() 打开侧栏面板')
 })

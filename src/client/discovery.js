@@ -125,7 +125,7 @@
     }
 
     /** 本次请求里被忽略墓碑挡下（ignored）的条目——Toast 的「仍然导入」用 force 越权重导的
-     *  这一批（永久解除走 /unignore）。批量结果只带计数、定位不到逐条时按整批重试：宁可多导
+     *  这一批（永久解除走 /import-ignore remove）。批量结果只带计数、定位不到逐条时按整批重试：宁可多导
      *  用户显式点过一次的那批，也不给一个点了没反应的按钮。 */
     function ignoredItems(results, items) {
       const list = results || [];
@@ -170,7 +170,7 @@
      *  onStart：每轮扫描开始时调用；onDshVersion(v)：响应带回宿主会话格式版本时调用。
      *  warnings：本轮扫描失败被跳过的目标（扫描完成的那次响应带回；新一轮开始时清空）。
      *  返回 { items, setItems, stream, error, warnings }。 */
-    function useSessionScan({ source, query, epoch, t, onStart, onDshVersion }) {
+    function useSessionScan({ source, query, epoch, freshRef, t, onStart, onDshVersion }) {
       const [items, setItems] = useState([]); // 流式累计缓冲（scan 逐条按发现顺序插入）
       const [stream, setStream] = useState({ done: false, cursor: 0, total: 0, started: false });
       const [error, setError] = useState(null);
@@ -181,6 +181,8 @@
         const scanKey = source + "\u0000" + query;
         const isRefresh = scanKeyRef.current === scanKey;
         scanKeyRef.current = scanKey;
+        const fresh = !!(freshRef && freshRef.current);
+        if (freshRef) freshRef.current = false;
         (async () => {
           if (!isRefresh) setItems([]);
           let firstBatch = isRefresh;
@@ -195,7 +197,7 @@
           while (!cancelled && !done && !failed) {
             let r;
             try {
-              r = await postJson("/api-import/sessions", { source, query, epoch, after }, parsePanelResponse);
+              r = await postJson("/api-import/sessions", fresh && after === 0 ? { source, query, epoch, after, fresh: true } : { source, query, epoch, after }, parsePanelResponse);
             } catch (err) {
               failed = t("error.request", { msg: errorText(err) });
               break;
@@ -592,6 +594,7 @@
       const [importing, setImporting] = useState(false);
       const [result, setResult] = useState(null);
       const [epoch, setEpoch] = useState(0); // 刷新 / 导入后自增 → 服务端新扫描键
+      const freshRef = useRef(false); // 手动点击「刷新」时绕过 30s 进程内扫描缓存
       const [queryInput, setQueryInput] = useState(""); // 搜索框输入（未提交）
       const [query, setQuery] = useState(""); // 已提交的搜索词（请求用）
       const [page, setPage] = useState(0); // 当前页（0 基）
@@ -605,7 +608,7 @@
       const [contentText, setContentText] = useState(""); // submitted content-search text
 
       const { items, setItems, stream, error, warnings } = useSessionScan({
-        source, query, epoch, t,
+        source, query, epoch, freshRef, t,
         // 每轮扫描开始：清掉上一轮的导入结果、回到第一页
         onStart: () => { setResult(null); setPage(0); },
         // 「导入到」的默认目标跟随探测到的宿主会话格式版本：用户没选过（state 为空）时
@@ -651,7 +654,7 @@
           // 面板内黄条的「忽略警告」。有动作时 holdMs 更长（15s），够点。
           const skipped = force ? [] : alreadyImportedItems(data.results, items);
           // 忽略墓碑挡下的条目同样不能让结果只剩一个「跳过 1」：说清原因，并给一次
-          // 「仍然导入」（force 越权）的动作出口（永久解除仍是 /unignore）。
+          // 「仍然导入」（force 越权）的动作出口（永久解除仍是 /import-ignore remove）。
           const ignored = force ? [] : ignoredItems(data.results, items);
           const landed = landingToast(data.results, t);
           const skipLine = skipped.length > 0 ? t("toast.skipped", { n: skipped.length }) : "";
@@ -853,7 +856,7 @@
             hasItems: items.length > 0,
             onToggleAll: toggleAll,
             onClearSelection: () => setSelected(new Map()),
-            onRefresh: () => setEpoch((n) => n + 1),
+            onRefresh: () => { freshRef.current = true; setEpoch((n) => n + 1); },
             workspaceFilter, workspaceOptions,
             onWorkspaceFilter: (v) => { setWorkspaceFilter(v); setPage(0); },
             timeFilter,

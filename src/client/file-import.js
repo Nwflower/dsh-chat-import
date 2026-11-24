@@ -250,7 +250,7 @@
         || (entry.bundle !== true && (!(typeof entry.turns === "number" && entry.turns > 0) || !!entry.skipReason));
 
       // 被忽略墓碑挡下时（status:'ignored'）：结果行点名原因，Toast 再给一次「仍然导入」
-      //（force 越权）的出口；永久解除仍是 /unignore。opts 由 Toast 动作传入（行内按钮的点击
+      //（force 越权）的出口；永久解除仍是 /import-ignore remove。opts 由 Toast 动作传入（行内按钮的点击
       // 事件当 opts 时没有 force 键，等同普通导入）。
       const importSingle = async (opts) => {
         if (!preview || preview.kind !== "single" || singleBlocked(preview.data)) return;

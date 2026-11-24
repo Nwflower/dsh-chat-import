@@ -315,7 +315,7 @@ test('撤回后重导：墓碑拦截；解除忽略后副本仍在 → backfill 
   assert.equal(blocked.reason, 'retracted')
   assert.deepEqual(validateJsonSchemaValue(imp.output.schema, blocked), [])
   assert.match(renderImportText(blocked, { sourceLabel: 'Claude Code' }),
-    /^未导入：该源有忽略记录（该次导入已被撤回（retract \/ purge））。解除忽略：\/unignore/)
+    /^未导入：该源有忽略记录（该次导入已被撤回（retract \/ purge））。解除忽略：\/import-ignore remove/)
 
   // 手动解除忽略：既有语义恢复——副本仍在时重导走 legacy 回填基线（幂等跳过）
   await forgetIgnore(resolveRegistryDir(), src)

@@ -4,7 +4,7 @@
 //
 // 契约（一条会话都没建的结果被读成「已处理」）：status='ignored' 必须单独计数并点名原因，
 // 不能并进「跳过」；被挡下的条目要能被定位出来，供 Toast 的「仍然导入」（force 越权）动作
-// 重试——永久解除走 /unignore。
+// 重试——永久解除走 /import-ignore remove。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
