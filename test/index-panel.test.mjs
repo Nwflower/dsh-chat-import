@@ -10,6 +10,8 @@ import { zstdCompressSync } from 'node:zlib'
 import { Buffer } from 'node:buffer'
 import { apply } from '../lib/index.mjs'
 import { clearScanCache } from '../lib/discovery.mjs'
+import { rememberIgnore } from '../lib/ignore.mjs'
+import { rememberImport, resolveRegistryDir } from '../lib/imports.mjs'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { hostAbs } from './_support/host-path.mjs'
 import { makeCtx, toolDef, chatDef } from './_support/fake-host.mjs'
@@ -148,6 +150,73 @@ test('REQ-41 /api-import/sessions handler：合成夹具经 discoverSessions 返
   assert.equal(bad.res.status, 400)
   assert.equal(bad.data.ok, false)
   assert.match(bad.data.error, /未知来源/)
+})
+
+test('面板扫描省略已删除的导入目标和已撤回的源，保留其他会话', async () => {
+  const root = 'D:\\demo\\claude\\projects'
+  const ids = ['removed', 'retracted', 'active', 'new']
+  const sourcePath = (id) => root + '\\proj\\' + id + '.jsonl'
+  const tree = { [root]: 'dir', [root + '\\proj']: 'dir' }
+  for (const id of ids) {
+    tree[sourcePath(id)] = JSON.stringify({ sessionId: id, type: 'user', message: { role: 'user', content: id } })
+  }
+  const { ctx, persistence, webRoutes } = makeCtx(tree)
+  apply(ctx)
+  const registryDir = resolveRegistryDir()
+  for (const id of ['removed', 'active']) {
+    await rememberImport(registryDir, sourcePath(id), { kind: 'single', dshId: 'import-' + id })
+    persistence.sessions.set('import-' + id, { meta: { id: 'import-' + id }, events: [] })
+  }
+  const route = webRoutes.find((r) => r.path === '/api-import/sessions')
+  const scan = (args = {}) => invokeImportRoute(route, { source: 'claude-code', path: root, ...args })
+  const initial = (await scan()).data
+  assert.deepEqual(initial.sessions.map((s) => s.sessionId).sort(), [...ids].sort())
+
+  persistence.sessions.delete('import-removed')
+  await rememberIgnore(registryDir, { key: sourcePath('retracted'), reason: 'retracted' })
+  const refreshed = (await scan()).data
+  assert.deepEqual(refreshed.sessions.map((s) => [s.sessionId, s.importStatus]).sort(), [
+    ['active', 'imported'], ['new', 'not-imported'],
+  ])
+  assert.equal(refreshed.total, 2)
+
+  const streamed = []
+  let after = 0
+  let completed = false
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const { data } = await scan({ epoch: 131, after })
+    streamed.push(...data.sessions.map((s) => s.sessionId))
+    after = data.cursor
+    if (data.done) {
+      completed = true
+      assert.equal(data.total, 2)
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  assert.equal(completed, true)
+  assert.deepEqual(streamed.sort(), ['active', 'new'])
+
+  persistence.list = () => { throw new Error('persistence temporarily unavailable') }
+  const unreadable = (await scan()).data
+  assert.deepEqual(unreadable.sessions.map((s) => s.sessionId).sort(), ['active', 'new', 'removed'])
+})
+
+test('面板扫描只隐藏多会话源中被撤回的那条会话', async () => {
+  const path = makeOpencodeDb(opencodeTestSessions())
+  const { ctx, webRoutes } = makeCtx({}, { real: true })
+  apply(ctx)
+  const route = webRoutes.find((r) => r.path === '/api-import/sessions')
+  const scan = async () => (await invokeImportRoute(route, { source: 'opencode', path })).data
+  const initial = await scan()
+  assert.deepEqual(initial.sessions.map((s) => s.sessionId).sort(), ['ses-a', 'ses-b'])
+  const retracted = initial.sessions.find((s) => s.sessionId === 'ses-a')
+  await rememberIgnore(resolveRegistryDir(), {
+    key: retracted.sourcePath + '#sessions:ses-a',
+    reason: 'retracted',
+  })
+  const refreshed = await scan()
+  assert.deepEqual(refreshed.sessions.map((s) => s.sessionId), ['ses-b'])
 })
 
 test('REQ-41 /api-import/sessions handler：qoder 来源映射（SOURCE_FORMAT → qoder）', async () => {
