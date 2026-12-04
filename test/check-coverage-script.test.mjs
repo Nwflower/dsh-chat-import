@@ -14,9 +14,7 @@ import { join } from 'node:path'
 const SCRIPT = join(import.meta.dirname, '..', '.github', 'scripts', 'check-coverage.mjs')
 
 // 报告体按 node:test 的真实排版：目录行只有名字（数字列空），文件行缩进 2 空格（嵌套目录下再
-// +2）。数值刻意全达标，只让 KNOWN_GAPS 里的 ignore-command.mjs 停在 18.60 —— 记账之所以存在
-// 的原因；于是结论只可能由「解析到没解析到」决定。数量上顶层 lib/ 至少要 7 个文件才拉得动
-// 逐目录均值下限（90%），故此处铺 10 个。不含表头行：表头（`file | line % | …`）在真实报告
+// +2）。数值刻意全达标，于是结论只可能由「解析到没解析到」决定。不含表头行：表头（`file | line % | …`）在真实报告
 // 里解析器会当成噪声行，不属于本用例要守的口径。
 const DIRS = [
   ['lib', ['index.mjs', 'ignore-command.mjs', 'imports.mjs', 'purge.mjs', 'discovery.mjs', 'panel.mjs', 'tools.mjs', 'toolkit.mjs', 'doctor.mjs', 'ignore.mjs']],
@@ -42,8 +40,7 @@ function report(prefix, { allFiles = null } = {}) {
   for (const [dir, files] of DIRS) {
     lines.push(row(dir, dir === 'lib' ? 1 : 2, '       |          |         | '))
     for (const name of files) {
-      const pct = name === 'ignore-command.mjs' ? ' 18.60' : '100.00'
-      lines.push(row(name, dir === 'lib' ? 2 : 3, `${pct} |   100.00 |  100.00 | `))
+      lines.push(row(name, dir === 'lib' ? 2 : 3, `100.00 |   100.00 |  100.00 | `))
     }
   }
   lines.push(`${prefix} end of coverage report`)
