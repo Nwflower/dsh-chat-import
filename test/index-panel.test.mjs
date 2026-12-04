@@ -10,6 +10,7 @@ import { zstdCompressSync } from 'node:zlib'
 import { Buffer } from 'node:buffer'
 import { apply } from '../lib/index.mjs'
 import { clearScanCache } from '../lib/discovery.mjs'
+import { rememberImport, resolveRegistryDir } from '../lib/imports.mjs'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { hostAbs } from './_support/host-path.mjs'
 import { makeCtx, toolDef, chatDef } from './_support/fake-host.mjs'
@@ -148,6 +149,44 @@ test('REQ-41 /api-import/sessions handler：合成夹具经 discoverSessions 返
   assert.equal(bad.res.status, 400)
   assert.equal(bad.data.ok, false)
   assert.match(bad.data.error, /未知来源/)
+})
+
+test('导入的会话被删后，面板重扫把该行标回未导入；宿主列表读不到时不误判', async () => {
+  const root = 'D:\\demo\\claude\\projects'
+  const ids = ['removed', 'active', 'new']
+  const sourcePath = (id) => root + '\\proj\\' + id + '.jsonl'
+  const tree = { [root]: 'dir', [root + '\\proj']: 'dir' }
+  for (const id of ids) {
+    tree[sourcePath(id)] = JSON.stringify({ sessionId: id, type: 'user', message: { role: 'user', content: id } })
+  }
+  const { ctx, persistence, webRoutes } = makeCtx(tree)
+  apply(ctx)
+  const registryDir = resolveRegistryDir()
+  for (const id of ['removed', 'active']) {
+    await rememberImport(registryDir, sourcePath(id), { kind: 'single', dshId: 'import-' + id })
+    persistence.sessions.set('import-' + id, { meta: { id: 'import-' + id }, events: [] })
+  }
+  const route = webRoutes.find((r) => r.path === '/api-import/sessions')
+  const statuses = (sessions) => Object.fromEntries(sessions.map((s) => [s.sessionId, s.importStatus]))
+  // 面板客户端的口径：换一个 epoch 就是一次新扫描，按游标轮询到 done
+  const scan = async (epoch) => {
+    const rows = []
+    for (let after = 0, attempt = 0; attempt < 100; attempt++) {
+      const { data } = await invokeImportRoute(route, { source: 'claude-code', path: root, epoch, after })
+      rows.push(...data.sessions)
+      after = data.cursor
+      if (data.done) return statuses(rows)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    return assert.fail('扫描没有完成')
+  }
+  assert.deepEqual(await scan(131001), { removed: 'imported', active: 'imported', new: 'not-imported' })
+
+  persistence.sessions.delete('import-removed')
+  assert.deepEqual(await scan(131002), { removed: 'not-imported', active: 'imported', new: 'not-imported' })
+
+  persistence.list = () => { throw new Error('persistence temporarily unavailable') }
+  assert.deepEqual(await scan(131003), { removed: 'imported', active: 'imported', new: 'not-imported' })
 })
 
 test('REQ-41 /api-import/sessions handler：qoder 来源映射（SOURCE_FORMAT → qoder）', async () => {
