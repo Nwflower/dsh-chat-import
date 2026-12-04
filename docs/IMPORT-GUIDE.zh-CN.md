@@ -39,6 +39,7 @@
 | `codebuddy` | CodeBuddy Code CLI session JSONL (~/.codebuddy/projects) |
 | `qwen` | Qwen Work CN (千问办公) session JSONL (~/.qwenworkcn/projects) |
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
+| `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
 | `vibe` | Mistral Vibe CLI session directory (~/.vibe/logs/session) |
 | `codearts` | CodeArts Desktop session directory (~/.codearts/kernel/sessions) |
@@ -103,7 +104,8 @@
 
 - `compacted`（claude，历史别名）—— 现在导入压缩摘要本来就是默认行为（原生 compaction 检查点），这个别名只为旧调用方保留。
 - `branch`（chatgpt）—— `main`（默认）只导入主线程；`all` 按分支路径各写一个会话。
-- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / doubao / goose / zed / crush）—— 只导入这些源会话 id。
+- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / goose / zed / crush）—— 只导入这些源会话 id。
+- `traeCnKeys`（trae-cn）—— SQLCipher 解密密钥（64 位十六进制，单个或数组）。解析顺序：本参数 → 库旁或 `~/.config/trae-chat-exporter/` 的 `trae-keys.json`（或 `keys.json`）→ 环境变量 `TRAE_CN_ENC_KEY`。密钥用 [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter) 跑一次 `trae-export extract-key` 即可取得；一把密钥都没有时导入会以 `TRAE_CN_NO_KEY` 失败，绝不猜。
 - `fullHistory`（支持压缩的来源）—— 设为 `true` 时导入全量历史，不写原生 compaction 检查点；默认 `false` 尊重压缩，模型看到的是「摘要检查点 + 其后的内容」。
 - `includeToolUseResult`（claude）—— 把结构化的 `toolUseResult` 附属件也附到每条工具结果后面，包括经 `structuredPatch` / `bashEditDiff` 得到的编辑 diff、问答，以及退出码这类标量元数据。默认 `false`。它会让转录明显变大，而且这个参数属于参数指纹的一部分，改了要重导（`force`）。
 - `lineage`（hermes）—— `tail` 表示只导入 lineage 的叶子会话。
