@@ -35,6 +35,8 @@
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
+    "README.es.md",
+    "README.pt-BR.md",
     "docs/*.md",
     "docs/*.png",
     "CHANGELOG.md",
