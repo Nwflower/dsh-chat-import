@@ -114,6 +114,47 @@ test('cwd = 一次性运行目录（按会话时间命名的目录）：不建�
   assert.deepEqual(h2.created, [])
 })
 
+test('cwd = Qoder 每会话「日期目录 + 8 位 hex 目录」两段式：不建碎片工作区', async () => {
+  // Qoder CN 每次开会话在 Qoder/<日期>/<sessionId 前 8 位> 下新建工作目录（实测 94 个目录
+  // 全为该形态）。归组层必须与单段时间戳同语义：不为该 cwd 建工作区。
+  const ephemeral = 'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19\\f94265dd'
+  const h = hostMock({ dirs: [ephemeral] })
+
+  // auto：不建碎片工作区，落点专用导入工作区（仍保证会话可见）
+  const auto = await planWorkspaceGroup(h.ctx, { cwd: ephemeral }, 'D:\\src\\q.jsonl')
+  assert.equal(auto.mode, 'dedicated')
+  assert.equal(auto.path, DEDICATED)
+  assert.equal(auto.fallbackFrom, 'cwd-ephemeral')
+  // 关键回归：cwd 本身（碎片工作区）绝不被创建
+  assert.deepEqual(h.created, [DEDICATED])
+
+  // per-project：不改写 cwd、不建工作区 → 会话进未分组
+  const h2 = hostMock({ dirs: [ephemeral] })
+  const pp = await planWorkspaceGroup(h2.ctx, { cwd: ephemeral }, 'D:\\src\\q.jsonl', { workspaceMode: 'per-project' })
+  assert.equal(pp.mode, 'per-project')
+  assert.equal(pp.path, null)
+  assert.equal(pp.reason, 'cwd-ephemeral')
+  assert.deepEqual(h2.created, [])
+})
+
+test('cwd 含日期/hex 段但形态不符：照常建工作区（Qoder 判定不误伤真实项目）', async () => {
+  // 真实项目里恰好有日期名目录（末段是普通目录名）→ 不是一次性运行目录。
+  const dated = 'S:\\proj\\2026-09-19\\build'
+  const h = hostMock({ dirs: [dated] })
+  const plan = await planWorkspaceGroup(h.ctx, { cwd: dated }, 'D:\\src\\r.jsonl')
+  assert.equal(plan.mode, 'project')
+  assert.equal(plan.path, dated)
+  assert.deepEqual(h.created, [dated])
+
+  // 末段恰好是 8 位 hex 但前段不是日期 → 不是 Qoder 形态。
+  const hexed = 'S:\\proj\\some-nested\\f94265dd'
+  const h2 = hostMock({ dirs: [hexed] })
+  const plan2 = await planWorkspaceGroup(h2.ctx, { cwd: hexed }, 'D:\\src\\s.jsonl')
+  assert.equal(plan2.mode, 'project')
+  assert.equal(plan2.path, hexed)
+  assert.deepEqual(h2.created, [hexed])
+})
+
 test('cwd 不可达（跨机器）：宿主拒绝建工作区 → 落点专用导入工作区，且不碰源目录', async () => {
   const h = hostMock({ dirs: [] })
   const plan = await planWorkspaceGroup(h.ctx, { cwd: 'D:\\machine-a\\gone' }, 'C:\\Users\\b\\incoming\\x.jsonl')

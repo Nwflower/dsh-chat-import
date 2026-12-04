@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">问题修复</h3>
+
+- **Qoder 每会话工作目录不再产生「一个会话一个工作区」碎片（`format: "qoder"`）**：Qoder 桌面端每次开会话都在 `Qoder/<日期>/<sessionId 前 8 位>` 新建工作目录，`isEphemeralRunDir` 此前只识别「末段是时间戳」的单段形态，漏判这种「日期目录 + 8 位 hex 目录」两段式，默认 `workspaceMode=auto` 会为每个会话就地建一个工作区、侧栏被碎片塞满。现在同时识别两段式（末段 8 位 hex + 倒数第二段完整日期），这类会话按 `per-project` 进未分组、`auto` 落专用导入工作区，不再产生日期名工作区。
+
+<h3 id="en-unreleased">Bug Fixes</h3>
+
+- **Qoder per-session work directories no longer fragment the sidebar into one workspace per session (`format: "qoder"`)**: Qoder Desktop creates a new work directory at `Qoder/<date>/<first-8-of-sessionId>` for every session, but `isEphemeralRunDir` previously recognized only the single-segment timestamp shape, missing this two-segment `<date dir> + <8-hex dir>` layout. Under the default `workspaceMode=auto` each session therefore created its own workspace and flooded the sidebar. It now also recognizes the two-segment shape (last segment exactly 8 hex chars, preceded by a full date segment), routing such sessions to the ungrouped bucket under `per-project` and to the dedicated import workspace under `auto`.
+
 ## [0.26.9] - 2026-11-23
 
 [中文](#cn-0.26.9) | [English](#en-0.26.9)
