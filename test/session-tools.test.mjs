@@ -2,7 +2,7 @@
 // source, drop onto a sidebar workspace.
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../lib/index.mjs'
@@ -132,6 +132,33 @@ test('createSearchJobs: hits per source, skipped entries counted, a new query ca
   const next = jobs.start('list', 'other', entries)
   assert.notStrictEqual(next, job)
   assert.equal(job.cancelled, true)
+})
+
+test('createSearchJobs: recovers earlier messages when the text cache disappears and the transcript grows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dci-jobs-rebuild-'))
+  const file = join(dir, 'a.jsonl')
+  const registryDir = join(dir, 'registry')
+  const index = new SearchIndex(registryDir)
+  writeFileSync(file, claudeUser('remember the aurora deployment') + '\n')
+  await index.refresh(file)
+  await index.flush()
+  const [cache] = readdirSync(index.dir).filter((name) => name.endsWith('.txt'))
+  unlinkSync(join(index.dir, cache))
+  appendFileSync(file, claudeUser('confirm the aurora rollback') + '\n')
+
+  const jobs = createSearchJobs(registryDir)
+  const entries = [{ format: 'claude', sourcePath: file, sessionId: 'a', processPath: file }]
+  const job = jobs.start('list', 'aurora', entries)
+  while (!job.done) await new Promise((resolve) => setTimeout(resolve, 5))
+
+  assert.equal(job.skipped, 0)
+  assert.equal(job.hits.length, 1)
+  assert.equal(job.hits[0].count, 2)
+  assert.deepEqual(job.hits[0].snippets.map((hit) => hit.text), [
+    'remember the aurora deployment',
+    'confirm the aurora rollback',
+  ])
+  assert.equal(await jobs.index.refresh(file), 'u\tremember the aurora deployment\nu\tconfirm the aurora rollback\n')
 })
 
 // ── delete source ──────────────────────────────────────────────────
