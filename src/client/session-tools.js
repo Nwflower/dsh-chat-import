@@ -319,7 +319,7 @@
             label: t("hide.undo"),
             onClick: async () => {
               const back = await postJson("/api-import/unhide", { items });
-              if (back.ok) setEpoch((n) => n + 1);
+              if (back.ok) setEpoch(nextSessionScanEpoch);
               else showAppToast(back.error || t("hide.error"));
             },
           }]);

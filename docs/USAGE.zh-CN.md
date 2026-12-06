@@ -108,7 +108,7 @@ VS Code 未保存的工具参数及结果分别通过 `missingToolInputs`、`mis
   **还原不虚构**：载荷的键名与内容照抄信封。Codex 自己把 `file_path` 写成 `file`，并且**丢掉**了 Edit / Write 的正文（只留文件路径）；这部分在 rollout 里已经不存在，插件不补。结果里的 `externalAgent: { calls, results, orphanResults, malformed }` 上报还原情况。其中 `orphanResults`（找不到调用的结果，原样保留为正文）和 `malformed`（未闭合的信封、认不出的载荷）是降级项。想要 Edit 的 `old_string` / `new_string`，请导**原始的 Claude Code transcript**，而不是这份派生出来的 rollout。
 - `import_chat({ format: 'hermes', lineage: 'tail' })` —— 只导**叶子链尾**，也就是不作为任何其他会话父会话的那些会话；压缩分叉出来的父会话会跳过并标注。
 - `import_chat({ format: 'reasonix', path: '<sessions 目录>' })` —— 目录导入默认用 `lineageMode: 'canonical'`。只有同时满足下面几条，才会折叠恢复出来的祖先：现代 sidecar 把两个文件归入同一个逻辑话题，无歧义的 `parent_id` 链明确证明了祖先关系，并且祖先的完整语义消息序列确实是更长后代的真前缀。畸形输入、带 WAL 的检查点、完全相同的副本、谱系链缺失以及真实分叉的叶，全都保留。这个模式不会替 Reasonix catalog 挑出唯一的活动叶，真实的分支继续独立存在。用 `lineageMode: 'physical'` 可以恢复成每个 JSONL 一条会话。
-- **归档 / 删除 / 删除工作区 → 自动忽略（不再重导）** —— 归档会话时会写入忽略墓碑，取消归档自动解除。撤回、删除（retract / 清理）写入的是**永久**墓碑，重扫与 `/import-all` 一律跳过它。DSH 的归档仍保留会话与 id，但被忽略的源不再被当作「可重导」。删除工作区会忽略**删除那一刻**它名下已导入的会话，并登记工作区忽略；该工作区里出现**新会话**、或其中会话**取消归档**时，工作区会自动恢复（更早的墓碑照旧保留）。查看与解除用 `/ignores`、`/unignore <sessionId|sourcePath|all>`；`force: true` 可以越权导入一次，但不解除墓碑。被墓碑拦下的导入会单列为 `ignored` 结果：面板与 `import_chat` 都会点名墓碑原因（`archived` / `retracted` / `workspace-deleted`），不会并进「跳过」计数；面板另外给了一个「仍然导入」的动作出口（一次性 `force`）。
+- **归档 / 删除 / 删除工作区 → 自动忽略（不再重导）** —— 归档会话时会写入忽略墓碑，取消归档自动解除。撤回、删除（retract / 清理）写入的是**永久**墓碑，重扫与 `/import-all` 一律跳过它。DSH 的归档仍保留会话与 id，但被忽略的源不再被当作「可重导」。删除工作区会忽略**删除那一刻**它名下已导入的会话，并登记工作区忽略；该工作区里出现**新会话**、或其中会话**取消归档**时，工作区会自动恢复（更早的墓碑照旧保留）。查看与解除用 `/import-ignore`、`/import-ignore remove <sessionId|sourcePath|all>`；`force: true` 可以越权导入一次，但不解除墓碑。被墓碑拦下的导入会单列为 `ignored` 结果：面板与 `import_chat` 都会点名墓碑原因（`archived` / `retracted` / `workspace-deleted`），不会并进「跳过」计数；面板另外给了一个「仍然导入」的动作出口（一次性 `force`）。
 - **重导同一源** —— 绝不改写已导入的历史，判断依据是「DSH 侧这条会话还是不是导入时写下的样子」，分三种情形：
   - 源文件没变 → 跳过（`already-imported`），不重读；
   - 源文件增长了，而且你**没有**在 DSH 里聊过这条会话 → 只把**新增的轮次** append 进同一个会话（`appended`）；
@@ -240,7 +240,6 @@ npx dsh-chat-import doctor
 ```
 import_mcp()                                  // dry-run：列出 server + YAML 片段
 import_mcp({ apply: true })                   // 写盘生成片段
-/mcp-status                                   // 列出发现的 server
 ```
 
 ### import_settings —— settings / config 翻译建议
@@ -249,7 +248,6 @@ import_mcp({ apply: true })                   // 写盘生成片段
 
 ```
 import_settings()                             // 列出建议
-/settings-suggest                             // 斜杠命令同款
 ```
 
 ### 浏览器面板 —— 侧边栏发现与导入
@@ -292,7 +290,7 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 
 - **预览**复用导入的只读 dry-run（零副作用）：标题、cwd、轮 / 消息 / 工具调用计数，以及按顺序排列的提问与回复。插件注入的消息不出现，连续的工具调用折成一行（`Bash ×2, Read`），每条消息都会截断，贴一大段内容也不会把卡片淹掉。
 - **搜内容**把搜索框从标题 / 路径匹配切到正文检索。只索引提问与回复的文本——工具入参与结果不计。空白分隔的每个词都必须出现在同一条消息里；命中的行带命中数，关键词在行标题与预览里高亮。转录是数据库或「一个文件装多条会话」的 JSON（`conversations.json`、opencode / zcode / hermes 的库）的来源会被跳过并计数，因为它们没法逐行读。换词、换来源或换 epoch 会取消上一次检索；进度与命中来自对已扫描列表的轮询，检索本身不重新扫盘。
-- **隐藏**把该行移出列表，并在忽略表里登记一条可撤销的 `hidden` 记录：重扫不再出现，`/ignores` 能看到它，提示条上的**撤销**会删掉这条记录。已经带着归档 / 撤回记录的行不会被改写——对这类行会跳过隐藏。
+- **隐藏**把该行移出列表，并在忽略表里登记一条可撤销的 `hidden` 记录：重扫不再出现，`/import-ignore` 能看到它，提示条上的**撤销**会删掉这条记录。已经带着归档 / 撤回记录的行不会被改写——对这类行会跳过隐藏。
 - **删除文件…**在明确确认之后把源文件移进系统回收站。只对单会话来源、且只对**按默认根扫描**出来的行开放；用自定义路径扫出来的行仍可预览、搜索与导入，但面板不提供删除。DSH 侧已导入的副本保留；一个文件装多条会话的来源（数据库、`conversations.json`）一律拒绝——删它等于删掉里面的每一条会话。
 - **拖到侧栏工作区**：把行拖到左侧栏的工作区分组上，导入的落点就钉在该工作区，副本时间轴平移到「最后一个事件是现在」：它会排在该工作区最上面，而不是落回原来的日期。只对 DSH 落点成立——转投到别的工具没有工作区可落。
 
@@ -301,7 +299,7 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 发现列表只覆盖插件内置的来源。如果手上的文件来自别的工具（网页版导出、自己写的脚本、长尾工具的原生存储），就用「**从文件导入**」：
 
 - **面板**：导入 tab 顶部的「从文件导入」折叠区。给文件有两种方式。一种是**填本机路径后回车**，桌面端由 host 直读，没有大小限制；路径是目录时会弹窗问「是否搜索子文件夹」，弹窗用的是宿主内置预设样式的 Modal。另一种是点「**选择…**」用系统文件框挑文件，这时浏览器手上只有 `File` 对象，会走上**上传通道**分片传到 `$DSH_HOME/dsh-chat-import/uploads/`。面板**不注册拖放**：会话文件拖进 DSH 窗口会被宿主当成「给当前对话加附件」抢走，这里不去和宿主抢手势。
-- **命令**：`/import auto <路径>`（和 `local-jsonl` 同义）。工具面是 `import_chat({ format: "local-jsonl", path })`，`parseFormat` 可以强制指定解析器。
+- **命令**：`/import <路径>`（或 `/import auto <路径>` / `/import local-jsonl <路径>`）。工具面是 `import_chat({ format: "local-jsonl", path })`，`parseFormat` 可以强制指定解析器。
 
 **识别（三级探测）**：先看显式 `format`；没有就看**内容标记**（interchange 文档或 `.dshbundle` 便携包，只扫文件头）；再没有，就按路径特征给候选排序，逐个解析器试跑。命中的格式和判据（`detectedFormat` / `detectedBy`）会显示在预览里。面板只走自动识别与 DSH 落点，不摆格式和目标下拉；要强制指定解析器、或者转投到别的工具，用 `import_chat` 的 `parseFormat` / `target`（面板的发现列表另有「导入到」）。
 
@@ -313,36 +311,20 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 
 **上传暂存**：分片上传按 (sha256, size) 幂等，所以页面刷新或断线后能从已收字节续传，同一个文件重复上传不会重传；整文件指纹校验通过之后，才产出可导入的文件。配额是单文件 256MiB、暂存总量 2GiB、未完成的上传 24 小时后回收。导入后的暂存文件**会保留**（重导语义以它为源键），没被引用的件可以在面板的暂存清理入口删掉。
 
-### `/import` 斜杠命令与 `/resume-*` 交接
+### 斜杠命令（`/import*`）
 
-插件还注册了一个 **`/import <source> <path>`** 斜杠命令，在挂载了 dsh `commands` 服务的环境里可用。直接在会话里输入就能导入，不占模型轮次，与 `import_*` 工具走同一管线，重导、force、上下文预算的语义都一样。`<source>` 接受短名（`claude`、`codex` 等）、客户端来源 id（`claude-code`）或旧工具形式的别名（`import_claude`）；`<path>` 是 transcript 文件，也可以是会话目录或数据根（单文件导入还是目录批量，照常判定）。
+插件在挂载了 dsh `commands` 服务的环境里注册 4 条精简后的 `/import*` 命令，与右侧栏「导入会话」面板互补，不占用过多斜杠菜单位：
 
-**`/import-all [source] [path] [--force]`** 一键扫描默认数据根（或单一来源、或显式路径），批量导入所有还没导入的会话。管线和上面一样：未变跳过、未续聊续写、已续聊另建副本；归档和已忽略的源跳过；扫描失败的来源与逐条失败都会点名上报。`--force` 让已导入、已归档的会话也另铸副本重导，**必须带 `path` 限定范围**，否则就等于把每个已导入会话都重导一份。批量编排与第三方插件拿到的 `chatImport.importAll` 是同一个函数（`lib/chat-import-service.mjs` 里的 `runChatImportAll`），两边的计数与失败口径不会分叉。
-
-**`/ignores`** 列出忽略表（归档、删除、删工作区时会自动登记）；**`/ignore <sessionId|sourcePath>`** 手动忽略一个源；**`/unignore <sessionId|sourcePath|all>`** 解除忽略（`all` 表示清空）。被忽略的源在重扫和 `/import-all` 里一律跳过；`force: true` 可以越权导入一次（但不解除墓碑）。
-
-**`/attach-workspaces`** 按 imports registry 把已导入会话重新挂到工作区，适合修复早期落在「未分组」的导入。它幂等，可以重复执行。归组依据是**每个会话 header 里的 cwd**，因为宿主只接受 cwd 与工作区路径相等的挂接：cwd 命中已有工作区就直接挂；cwd 是本机目录就先建工作区再挂；cwd 不在本机（跨机器导入）或者不可用，就**如实报告未归组**。已落盘会话的 cwd 改不了，要换 cwd 只能用 `force: true` 重导一份（新会话按落点归组）。参数：`--mode auto|dedicated|per-project`，以及 dedicated 用的 `--dir <path>`。
-
-**`/doctor`** 运行与 `doctor` 工具相同的只读健康检查，输出一份简洁报告。
-
-**`/mcp-status`** 只读列出从 Claude / Codex 配置里发现的 MCP server；需要生成 DSH MCP client 片段时用 `import_mcp`。
-
-**`/settings-suggest`** 只读列出 Claude / Codex 配置的翻译建议；需要结构化的工具输出时用 `import_settings`。
-
-**`/import-reset`** 清空扫描缓存（进程内的 TTL 缓存加持久化的 `scan-cache.json`），发现结果疑似过期时可以强制重扫；已导入的会话不受影响。
-
-**`/resume-claude [id:<会话id> | 关键词]`** 与 **`/resume-codex`** 从外部 transcript 生成一段**交接摘要**（目标与最后请求、涉及的文件和产物、最近的工具调用、精确的停止点、最安全的下一步），注入当前会话，让你在 DSH 里接着做。它把 transcript 当作**不可信的静态历史**：不复述 system / developer / thinking 的内容，旧工具输出也只当作过期证据，需要复核。参数留空取最近的会话，`id:<会话id>` 精确指定，或者给一个标题关键词；**匹配到多个时会列出候选，不猜**：
-
-```
-/resume-claude id:282095ab-1111-4222-8333-444455556666
-/resume-codex 修复登录
-```
+- **`/import [source] <path> [--force]`** —— 在桌面端 / Web 界面直接执行裸 `/import` 会经客户端 `commandUi` 装饰直接打开右侧栏「导入会话」面板；传入路径则在当前会话直接导入，不占模型轮次，与 `import_chat` 共用同一管线（幂等 / 增量续写 / `--force` / 上下文预算）。省略 `<source>` 时自动探测格式（等同 `auto` / `local-jsonl`），也可显式传入短名（`claude`、`codex` 等）、客户端 id（`claude-code`）或旧别名（`import_claude`）；含空格路径可用引号包裹。
+- **`/import-all [source] [path] [--force]`** —— 扫描默认数据根（或单一来源 / 显式路径）批量导入所有尚未导入的会话：未变跳过、未续聊续写、已续聊另建副本；归档与已忽略的源自动跳过并单独计数，扫描失败的来源与逐条失败都会点名上报。`--force` 会为已导入/已归档会话另铸副本，**必须带 `path` 限定范围**。批量编排与第三方插件的 `chatImport.importAll`（`lib/chat-import-service.mjs` 中的 `runChatImportAll`）共用同一实现。
+- **`/import-ignore [list | add <id|path> | remove <id|path|all>]`** —— 管理忽略表（归档、删除、面板隐藏、删工作区时自动登记）。无参或 `list` 查看忽略记录；`add <sessionId|sourcePath>` 手动忽略已导入源；`remove <sessionId|sourcePath|all>` 解除忽略（支持已撤回/已删除的 `sessionId`，`all` 清空整表）。被忽略的源在重扫与 `/import-all` 中一律跳过；`--force` / `force: true` 可越权导入一次且不解除墓碑。
+- **`/import-doctor`** —— 无参即刻执行，运行与 `doctor` 工具相同的只读健康检查并输出简洁报告。
 
 ### 会话启动上下文增强
 
 两个可选钩子在 DSH 会话启动时运行（host 的 `agent/session-start` 事件），作用域都是 agent 级，绝不碰你的 transcript：
 
-- **迁移提示（默认开）** —— 如果会话工作区里有可发现的外部聊天历史（已导入的或可导入的），就注入一行 `PromptContext`，告诉模型怎么继续（`/import <source> <path>` 命令，或侧边栏面板）。per-project 记忆保证同一个工作区只提示一次；设 `DSH_IMPORT_SESSION_HINT=0` 可以关闭。
+- **迁移提示（默认开）** —— 如果会话工作区里有可发现的外部聊天历史（已导入的或可导入的），就注入一行 `PromptContext`，告诉模型怎么继续（`/import` 打开侧边栏面板，或 `/import [source] <path>` 直接导入）。per-project 记忆保证同一个工作区只提示一次；设 `DSH_IMPORT_SESSION_HINT=0` 可以关闭。
 - **Claude 上下文桥接（默认关）** —— 设 `DSH_IMPORT_CONTEXT_BRIDGE=1`，把 Claude Code 的上下文资产桥进会话：`~/.claude/memory/*.md`（按 `feedback` > `project` > `reference` > `user` 分组，8 KiB 上限，按 mtime 缓存重读）、项目根的 `CLAUDE.md` **与全局 `~/.claude/CLAUDE.md`**，以及 `~/.claude/skills/*/SKILL.md`（注册成该 agent 独有的 `claude-<name>` 技能）。
 
 ### 设置页（会话导入）

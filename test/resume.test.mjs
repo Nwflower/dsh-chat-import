@@ -1,19 +1,13 @@
-// resume.test.mjs — REQ-30 交接摘要续聊：纯函数（handoff）+ 命令面（选择/多匹配不猜测）
-import { test, beforeEach } from 'node:test'
+// resume.test.mjs — 交接摘要纯函数（lib/handoff.mjs）+ 公共服务 chatImport.resumeSummary（含 Codex .jsonl.zst）
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { summarizeClaudeJsonl, summarizeCodexJsonl } from '../lib/handoff.mjs'
-import { registerResumeCommands } from '../lib/resume-command.mjs'
-import { clearScanCache } from '../lib/discovery.mjs'
+import { registerChatImportService } from '../lib/chat-import-service.mjs'
 import { makeCtx } from './_support/fake-host.mjs'
-import { freshDshHome } from './_support/tmp-db.mjs'
-
-beforeEach(() => {
-  process.env.DSH_HOME = freshDshHome('dsh-home-')
-  clearScanCache()
-})
 
 // 合成 Claude transcript（含 thinking 块——摘要必须排除它）。
 function claudeTranscript(sessionId, ts, prompt, assistantText, filePath) {
@@ -79,79 +73,23 @@ test('summarizeCodexJsonl: response_item 消息 + function_call 解析', () => {
   assert.ok(!out.summary.includes('output_text'))
 })
 
-// ── 命令面：mock commands + 临时 home（os.homedir 读 USERPROFILE/HOME） ──
-// 内存树 fs（不回退真实磁盘）+ commands 服务，命令注册收进调用方给的数组。
-function makeResumeCtx(tree, commands) {
-  return makeCtx(tree, { real: false, services: { commands: { register: (def) => commands.push(def) } } }).ctx
-}
+test('chatImport.resumeSummary: 支持 Codex 0.167+ 压缩 rollout (.jsonl.zst)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-resume-zst-'))
+  const zstPath = join(dir, 'rollout-2026-08-01T10-00-00-codex-zst.jsonl.zst')
+  const jsonl = [
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-08-01T10:00:00.000Z', payload: { id: 'codex-zst' } }),
+    JSON.stringify({ timestamp: '2026-08-01T10:00:01.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '验证压缩 rollout 交接摘要' }] } }),
+    JSON.stringify({ timestamp: '2026-08-01T10:00:02.000Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已解压并解析' }] } }),
+  ].join('\n') + '\n'
+  writeFileSync(zstPath, zstdCompressSync(Buffer.from(jsonl, 'utf8')))
 
-function resumeFixtureTree(home) {
-  const root = join(home, '.claude', 'projects', 'proj-a')
-  const tree = { [join(home, '.claude', 'projects')]: 'dir', [join(home, '.claude', 'projects', 'proj-a')]: 'dir' }
-  tree[join(root, 'sess-new.jsonl')] = claudeTranscript('sess-new', '2026-08-02T10:00:00.000Z', '新任务：修登录', '好的', 'D:\\demo\\proj\\login.ts')
-  tree[join(root, 'sess-old.jsonl')] = claudeTranscript('sess-old', '2026-08-01T10:00:00.000Z', '旧任务：重构', '好的', 'D:\\demo\\proj\\app.ts')
-  tree[join(root, 'sess-similar-a.jsonl')] = claudeTranscript('sess-similar-a', '2026-08-01T09:00:00.000Z', '修登录的密码框', 'ok', 'D:\\demo\\proj\\login.ts')
-  tree[join(root, 'sess-similar-b.jsonl')] = claudeTranscript('sess-similar-b', '2026-08-01T08:00:00.000Z', '修登录的验证码', 'ok', 'D:\\demo\\proj\\login.ts')
-  return tree
-}
+  let provided = null
+  const { ctx } = makeCtx(null, { real: true })
+  ctx.provide = (name, svc) => { if (name === 'chatImport') provided = svc }
+  registerChatImportService(ctx)
+  assert.ok(provided, 'chatImport 服务应注册')
 
-test('resume-claude 命令：留空 = 最近会话（时间戳降序）；id: 精确指定', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'resume-home-'))
-  process.env.USERPROFILE = home
-  process.env.HOME = home
-  const commands = []
-  const ctx = makeResumeCtx(resumeFixtureTree(home), commands)
-  registerResumeCommands(ctx, join(process.env.DSH_HOME, 'dsh-chat-import'))
-  assert.equal(commands.length, 2)
-  const resumeClaude = commands.find((c) => c.name === 'resume-claude')
-  const resumeCodex = commands.find((c) => c.name === 'resume-codex')
-  assert.ok(resumeClaude)
-  assert.ok(resumeCodex)
-  // 描述净化（无 REQ-NN / 竞品对标，审计 §1.9）：断言描述不再泄漏开发侧注解
-  assert.doesNotMatch(resumeClaude.description, /REQ-\d+|对标/)
-
-  // 留空 → 最近（sess-new，时间戳最新）
-  const latest = await resumeClaude.handler({ rawInput: '' })
-  assert.equal(latest.kind, 'success')
-  assert.match(latest.text, /Claude Code 会话 sess-new/)
-  assert.match(latest.text, /新任务：修登录/)
-
-  // id: 精确指定（旧会话）
-  const byId = await resumeClaude.handler({ rawInput: 'id:sess-old' })
-  assert.equal(byId.kind, 'success')
-  assert.match(byId.text, /Claude Code 会话 sess-old/)
-  assert.match(byId.text, /旧任务：重构/)
-
-  // 未知 id → error
-  const missing = await resumeClaude.handler({ rawInput: 'id:nope' })
-  assert.equal(missing.kind, 'error')
-  assert.match(missing.text, /未找到会话: nope/)
-})
-
-test('resume-claude 命令：关键词多匹配列候选不猜测；单匹配直接摘要', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'resume-home-'))
-  process.env.USERPROFILE = home
-  process.env.HOME = home
-  const commands = []
-  const ctx = makeResumeCtx(resumeFixtureTree(home), commands)
-  registerResumeCommands(ctx, join(process.env.DSH_HOME, 'dsh-chat-import'))
-  const resumeClaude = commands.find((c) => c.name === 'resume-claude')
-
-  // 多匹配：「修登录」命中 sess-new / sess-similar-a / sess-similar-b → 列候选不猜测
-  const multi = await resumeClaude.handler({ rawInput: '修登录' })
-  assert.equal(multi.kind, 'success')
-  assert.match(multi.text, /匹配 3 个会话，不猜测/)
-  assert.match(multi.text, /sess-similar-a/)
-  assert.match(multi.text, /id:<会话id>/)
-  // 未选择 → 摘要正文（最后用户请求行）不得出现，只列候选
-  assert.ok(!multi.text.includes('最后用户请求'))
-
-  // 单匹配：「重构」只命中 sess-old → 直接摘要
-  const single = await resumeClaude.handler({ rawInput: '重构' })
-  assert.equal(single.kind, 'success')
-  assert.match(single.text, /旧任务：重构/)
-
-  // 无匹配 → error
-  const none = await resumeClaude.handler({ rawInput: '不存在的话题' })
-  assert.equal(none.kind, 'error')
+  const res = await provided.resumeSummary({ format: 'codex', path: zstPath, sessionId: 'codex-zst' })
+  assert.equal(res.lastUserPrompt, '验证压缩 rollout 交接摘要')
+  assert.match(res.summary, /Codex 会话 codex-zst/)
 })

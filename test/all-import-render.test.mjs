@@ -56,6 +56,13 @@ test('formatAllImport：有扫描失败但零计数时仍是 error（失败要�
   assert.ok(out.text.includes('! trae 扫描失败'), out.text)
 })
 
+test('formatAllImport：ignored 单独计数并提示 /import-ignore remove', () => {
+  const out = formatAllImport(summary({ scanned: 3, imported: 1, ignored: 2 }))
+  assert.equal(out.kind, 'success')
+  assert.ok(out.text.includes('新增 1，忽略 2'), out.text)
+  assert.ok(out.text.includes('/import-ignore remove'), out.text)
+})
+
 test('formatAllImport：warnings / errors 缺省不炸（服务面结果字段可省）', () => {
   const out = formatAllImport({ scanned: 1, imported: 1 })
   assert.equal(out.kind, 'success')

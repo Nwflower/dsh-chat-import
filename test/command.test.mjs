@@ -6,12 +6,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, statSync, mkdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, statSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { registerTools } from '../lib/tools.mjs'
 import { registerImportCommand } from '../lib/command.mjs'
 import { CHAT_FORMAT_NAMES } from '../lib/toolkit.mjs'
+import { rememberIgnore } from '../lib/ignore.mjs'
 import { makeCtx as makeHostCtx, makeRegistrar } from './_support/fake-host.mjs'
 
 // 最小 Claude transcript（user + assistant 两行；cwd 用不存在路径触发 REQ-39-lite
@@ -60,24 +61,28 @@ function setup() {
 test('REQ-42 /import 命令注册契约（name/description/input.hint）', () => {
   const { cmd } = setup()
   assert.equal(cmd.name, 'import')
-  assert.equal(cmd.input.hint, '<source> <path>')
-  assert.ok(cmd.description.includes('/import <source> <path>'))
+  assert.equal(cmd.input.hint, '[source] <path> [--force]')
+  assert.ok(cmd.description.length > 0 && cmd.description.length <= 80, 'description 应简洁避免在斜杠菜单中被截断: ' + cmd.description)
   assert.equal(typeof cmd.handler, 'function')
 })
 
-// REQ-42 所有命令 input.hint 非空：dsh-commands 的 normalizeDefinition 对空
-// hint（hint: ''）会硬抛 TypeError，导致插件 apply 阶段加载失败、被 DSH 启动
-// 校验自动回滚。凡带 input 的命令，hint 必须是含非空白字符的字符串。
-test('REQ-42 全部命令 input.hint 非空（空 hint 会致插件加载失败回滚）', () => {
+// REQ-42 精简后的命令面契约：只注册 import / import-all / import-doctor 3 条带 import* 前缀的命令；
+// 无参命令（/import-doctor）必须省略 input 以便 Web GUI 菜单点选或回车即刻执行；
+// 凡带 input 的命令，hint 必须是含非空白字符的字符串（空 hint 会致插件加载失败回滚）。
+test('REQ-42 全部命令注册契约（前缀统一、无参不带 input、有参 hint 非空）', () => {
   const { getAllCommands } = setup()
   const commands = getAllCommands()
-  assert.ok(commands.length >= 7, `应注册 7 条命令，实际 ${commands.length}`)
+  assert.deepEqual(commands.map((c) => c.name), ['import', 'import-all', 'import-doctor'])
   for (const c of commands) {
+    assert.ok(c.name.startsWith('import'), `命令名应带 import 前缀避免全局命名冲突: ${c.name}`)
+    assert.ok(c.description.length > 0 && c.description.length <= 80, `命令 ${c.name} 描述过长: ${c.description}`)
     if (c.input) {
       assert.equal(typeof c.input.hint, 'string', `命令 ${c.name} 的 input.hint 应为字符串`)
       assert.ok(c.input.hint.trim().length > 0, `命令 ${c.name} 的 input.hint 不能为空（''）`)
     }
   }
+  const doctor = commands.find((c) => c.name === 'import-doctor')
+  assert.equal(doctor.input, undefined, '/import-doctor 无参数，应省略 input 以支持一键执行')
 })
 
 test('REQ-42 /import claude <path>：单文件导入成功并落盘会话', async () => {
@@ -169,7 +174,67 @@ test('/import：import_chat 的每个 format 都是合法来源名（别名表�
     const out = await cmd.handler({ rawInput: f + ' ' + join(tmpdir(), 'dsh-missing-' + f) })
     assert.ok(!String(out.text).includes('未知来源'), f + ' 被当成未知来源：' + out.text)
   }
-  for (const f of ['kilocode', 'antigravity', 'dsh4']) assert.ok(cmd.description.includes(f), '用法里列出 ' + f)
+})
+
+test('/import：省略 source 自动探测 + 带空格引号路径 + --force 开关', async () => {
+  const { cmd, sessions } = setup()
+  const spacedDir = join(mkdtempSync(join(tmpdir(), 'dsh-cmd-space-')), 'my chats')
+  mkdirSync(spacedDir, { recursive: true })
+  const file = join(spacedDir, 'spaced-sess.jsonl')
+  writeFileSync(file, simpleClaudeJsonl('spaced-sess'), 'utf8')
+
+  // 省略 source + 双引号包裹含空格路径
+  const first = await cmd.handler({ rawInput: '"' + file + '"' })
+  assert.equal(first.kind, 'success', first.text)
+  assert.ok(first.text.includes('已导入'), first.text)
+  assert.equal([...sessions.keys()].filter((id) => id.includes('spaced-sess')).length, 1)
+
+  // 带 --force + 显式 source + 单引号包裹含空格路径 → 另铸副本
+  const forced = await cmd.handler({ rawInput: "--force claude '" + file + "'" })
+  assert.equal(forced.kind, 'success', forced.text)
+  assert.equal([...sessions.keys()].filter((id) => id.includes('spaced-sess')).length, 2)
+})
+
+test('/import：预算被钳制时透传 budgetClampedFrom 并展示钳制提示（显式来源与自动探测路径均生效）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cmd-clamp-env-'))
+  const registryDir = join(home, 'dsh-chat-import')
+  mkdirSync(registryDir, { recursive: true })
+  const commands = makeRegistrar()
+  const isDir = (p) => { try { return statSync(p).isDirectory() } catch { return false } }
+  const host = makeHostCtx(null, {
+    real: true,
+    services: {
+      commands,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'demo', model: 'small-win' }) },
+      llm: { resolveModelInfo: async () => ({ context: { contextWindow: 128000 }, defaultMaxTokens: 8000 }) },
+    },
+    rejectWorkspaceCreate: (p) => !isDir(p),
+    persistenceOptions: { unreadable: true },
+  })
+  registerTools(host.ctx, registryDir)
+  registerImportCommand(host.ctx, registryDir)
+  const cmd = commands.find('import')
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-cmd-clamp-'))
+  const file1 = join(dir, 'clamp-claude.jsonl')
+  const file2 = join(dir, 'clamp-auto.jsonl')
+  writeFileSync(file1, simpleClaudeJsonl('clamp-claude'), 'utf8')
+  writeFileSync(file2, simpleClaudeJsonl('clamp-auto'), 'utf8')
+
+  const prev = process.env.DSH_IMPORT_CONTEXT_BUDGET
+  process.env.DSH_IMPORT_CONTEXT_BUDGET = '500000'
+  try {
+    const out1 = await cmd.handler({ rawInput: 'claude ' + file1 })
+    assert.equal(out1.kind, 'success', out1.text)
+    assert.ok(out1.text.includes('500000') && out1.text.includes('钳制'), '显式来源应提示预算钳制: ' + out1.text)
+
+    const out2 = await cmd.handler({ rawInput: file2 })
+    assert.equal(out2.kind, 'success', out2.text)
+    assert.ok(out2.text.includes('500000') && out2.text.includes('钳制'), '自动探测路径应提示预算钳制: ' + out2.text)
+  } finally {
+    if (prev === undefined) delete process.env.DSH_IMPORT_CONTEXT_BUDGET
+    else process.env.DSH_IMPORT_CONTEXT_BUDGET = prev
+  }
 })
 
 test('REQ-42 /import：缺 path 报用法', async () => {
@@ -191,7 +256,7 @@ test('REQ-29 /import-all：命令注册 + 指定路径批量导入 + 幂等重�
   const cmd = env.getCommand('import-all')
   assert.ok(cmd, 'import-all 命令应注册')
   assert.equal(cmd.input.hint, '[source] [path] [--force]')
-  assert.ok(cmd.description.includes('/import-all'))
+  assert.ok(cmd.description.length > 0 && cmd.description.length <= 80, cmd.description)
 
   const srcDir = mkdtempSync(join(tmpdir(), 'dsh-importall-src-'))
   const file = join(srcDir, 'all-sess.jsonl')
@@ -271,40 +336,57 @@ test('REQ-29 /import-all：扫描失败的来源如实点名（不再读成「�
   assert.ok(out.text.includes('file is not a database'), out.text)
 })
 
-// ── /attach-workspaces ──────────────────────────────────────────────
-
-test('/attach-workspaces：命令注册 + 按 imports registry 回填', async () => {
+test('/import-all：拒绝 auto / local-jsonl（引导改用 /import <path>）', async () => {
   const env = makeCtx()
   registerTools(env.ctx, env.registryDir)
   registerImportCommand(env.ctx, env.registryDir)
-  const cmd = env.getCommand('attach-workspaces')
-  assert.ok(cmd, 'attach-workspaces 命令应注册')
-  assert.ok(cmd.description.includes('workspace'))
+  const cmd = env.getCommand('import-all')
 
-  // 先导入一个 Claude 会话，产生 imports registry 记录
-  const file = join(mkdtempSync(join(tmpdir(), 'dsh-attach-src-')), 'attach-sess.jsonl')
-  writeFileSync(file, simpleClaudeJsonl('attach-sess'), 'utf8')
-  const importCmd = env.getCommand('import')
-  const imported = await importCmd.handler({ rawInput: 'claude ' + file })
-  assert.equal(imported.kind, 'success', imported.text)
-
-  const before = env.attached.length
-  const out = await cmd.handler({ rawInput: '' })
-  assert.equal(out.kind, 'success', out.text)
-  assert.ok(out.text.includes('扫描 1 条导入记录'), out.text)
-  assert.ok(out.text.includes('已挂接 1'), out.text)
-  assert.ok(env.attached.length >= before, 'attach 应被再次调用/回填')
+  for (const bad of ['auto', 'local-jsonl', 'auto ' + join(tmpdir(), 'foo')]) {
+    const out = await cmd.handler({ rawInput: bad })
+    assert.equal(out.kind, 'error', bad)
+    assert.ok(out.text.includes('/import <path>'), bad + ': ' + out.text)
+  }
 })
 
-// ── /doctor ─────────────────────────────────────────────────────────
-
-test('/doctor：命令注册 + 导入后健康检查通过', async () => {
+test('/import-all：支持引号含空格路径 + 透传取消信号 + 汇总被忽略条目', async () => {
   const env = makeCtx()
   registerTools(env.ctx, env.registryDir)
   registerImportCommand(env.ctx, env.registryDir)
-  const cmd = env.getCommand('doctor')
-  assert.ok(cmd, 'doctor 命令应注册')
-  assert.ok(cmd.description.includes('健康检查'))
+  const cmd = env.getCommand('import-all')
+
+  const spacedDir = join(mkdtempSync(join(tmpdir(), 'dsh-importall-space-')), 'my folder')
+  mkdirSync(spacedDir, { recursive: true })
+  const file = join(spacedDir, 'ign-sess.jsonl')
+  writeFileSync(file, simpleClaudeJsonl('ign-sess'), 'utf8')
+
+  // 已中止的 AbortSignal → 直接返回取消，不继续导入
+  const ac = new globalThis.AbortController()
+  ac.abort()
+  const aborted = await cmd.handler({ rawInput: 'claude "' + spacedDir + '"', signal: ac.signal })
+  assert.equal(aborted.kind, 'error')
+  assert.ok(aborted.text.includes('取消'), aborted.text)
+  assert.equal(env.sessions.size, 0)
+
+  // 把该文件写入忽略表后执行 /import-all → 汇总「忽略 1」并提示 /import-ignore remove
+  await rememberIgnore(env.registryDir, { key: file, reason: 'retracted', dshId: 'import-claude-ign', sourcePath: file })
+  const out = await cmd.handler({ rawInput: 'claude "' + spacedDir + '"' })
+  assert.equal(out.kind, 'success', out.text)
+  assert.ok(out.text.includes('忽略 1'), out.text)
+  assert.ok(out.text.includes('/import-ignore remove'), out.text)
+  assert.equal(env.sessions.size, 0)
+})
+
+// ── /import-doctor ───────────────────────────────────────────────────
+
+test('/import-doctor：命令注册（无 input）+ 导入后健康检查通过', async () => {
+  const env = makeCtx()
+  registerTools(env.ctx, env.registryDir)
+  registerImportCommand(env.ctx, env.registryDir)
+  const cmd = env.getCommand('import-doctor')
+  assert.ok(cmd, 'import-doctor 命令应注册')
+  assert.equal(cmd.input, undefined, '无参命令应省略 input')
+  assert.ok(cmd.description.includes('健康'))
 
   // 未导入时 registry 为空：会报 issue，但命令仍可执行
   const empty = await cmd.handler({ rawInput: '' })
@@ -323,11 +405,11 @@ test('/doctor：命令注册 + 导入后健康检查通过', async () => {
   assert.ok(out.text.includes('会话 1 个'), out.text)
 })
 
-test('issue #41 /doctor：报告磁盘上既不在 registry 也不在宿主的残留导入会话目录', async () => {
+test('issue #41 /import-doctor：报告磁盘上既不在 registry 也不在宿主的残留导入会话目录', async () => {
   const env = makeCtx()
   registerTools(env.ctx, env.registryDir)
   registerImportCommand(env.ctx, env.registryDir)
-  const cmd = env.getCommand('doctor')
+  const cmd = env.getCommand('import-doctor')
   // 宿主读不出的旧格式/半成品导入会话目录：sessionPersistence.list() 不暴露、
   // registry 也无记录，但目录仍占用会话 id
   mkdirSync(join(dirname(env.registryDir), 'sessions', 'bucket-a', 'import-ghost-1'), { recursive: true })
@@ -344,50 +426,6 @@ test('issue #41 /doctor：报告磁盘上既不在 registry 也不在宿主的�
   assert.equal((await importCmd.handler({ rawInput: 'claude ' + file })).kind, 'success')
   const after = await cmd.handler({ rawInput: '' })
   assert.ok(!after.text.includes('import-doctor-stray'), after.text)
-})
-
-// ── （缓存重置）/import-reset ────────────────────────────────────────
-
-test('/import-reset：清空扫描缓存与持久书签，不影响导入', async () => {
-  const env = makeCtx()
-  registerTools(env.ctx, env.registryDir)
-  registerImportCommand(env.ctx, env.registryDir)
-  const cmd = env.getCommand('import-reset')
-  assert.ok(cmd, 'import-reset 命令应注册')
-  assert.ok(cmd.description.includes('扫描缓存'))
-
-  // 制造一个持久书签文件
-  const cacheFile = join(env.registryDir, 'scan-cache.json')
-  writeFileSync(cacheFile, JSON.stringify({ version: 1, bookmarks: {} }), 'utf8')
-  assert.ok(existsSync(cacheFile))
-
-  const out = await cmd.handler({ rawInput: '' })
-  assert.equal(out.kind, 'success', out.text)
-  assert.ok(out.text.includes('扫描缓存已清空'), out.text)
-  assert.ok(!existsSync(cacheFile), 'scan-cache.json 已删除')
-})
-
-// ── workspaceMode：/attach-workspaces --mode dedicated ────────────────
-
-test('/attach-workspaces：dedicated 模式把所有导入会话挂到单个工作区', async () => {
-  const env = makeCtx()
-  registerTools(env.ctx, env.registryDir)
-  registerImportCommand(env.ctx, env.registryDir)
-  const cmd = env.getCommand('attach-workspaces')
-  assert.ok(cmd, 'attach-workspaces 命令应注册')
-
-  const file = join(mkdtempSync(join(tmpdir(), 'dsh-dedicated-src-')), 'dedicated-sess.jsonl')
-  writeFileSync(file, simpleClaudeJsonl('dedicated-sess'), 'utf8')
-  const importCmd = env.getCommand('import')
-  const imported = await importCmd.handler({ rawInput: 'claude ' + file })
-  assert.equal(imported.kind, 'success', imported.text)
-
-  const dedicatedDir = join(mkdtempSync(join(tmpdir(), 'dsh-dedicated-ws-')), 'workspace')
-  const out = await cmd.handler({ rawInput: '--mode dedicated --dir ' + dedicatedDir })
-  assert.equal(out.kind, 'success', out.text)
-  assert.ok(out.text.includes('模式 dedicated'), out.text)
-  assert.ok(out.text.includes('已挂接 1'), out.text)
-  assert.ok(env.attached.some((a) => a.ws === dedicatedDir), '会话挂到 dedicated workspace: ' + JSON.stringify(env.attached))
 })
 
 // REQ-42 /import auto：任意本地文件（三级探测）——generic 文档与未知格式各走各的

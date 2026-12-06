@@ -125,7 +125,7 @@
     }
 
     /** 本次请求里被忽略墓碑挡下（ignored）的条目——Toast 的「仍然导入」用 force 越权重导的
-     *  这一批（永久解除走 /unignore）。批量结果只带计数、定位不到逐条时按整批重试：宁可多导
+     *  这一批（永久解除走 /import-ignore remove）。批量结果只带计数、定位不到逐条时按整批重试：宁可多导
      *  用户显式点过一次的那批，也不给一个点了没反应的按钮。 */
     function ignoredItems(results, items) {
       const list = results || [];
@@ -163,6 +163,12 @@
 
     // ── hooks ───────────────────────────────────────────────────────────────
 
+    // Reopening the import tab needs a fresh host snapshot, even within the scan cache lifetime.
+    let lastScanEpoch = Date.now();
+    function nextSessionScanEpoch() {
+      return ++lastScanEpoch;
+    }
+
     /** 流式加载：后台扫描 + after 游标轮询——会话按发现顺序逐条 append 到缓冲，首屏不被全量
      *  扫描阻塞；每次请求只取 cursor 之后的增量（服务端 seq 去重）。同来源 + 同搜索词的再次
      *  扫描（导入后 epoch 自增触发的刷新）不清空旧列表：旧数据留在屏幕上，新扫描的首批到达时
@@ -170,7 +176,7 @@
      *  onStart：每轮扫描开始时调用；onDshVersion(v)：响应带回宿主会话格式版本时调用。
      *  warnings：本轮扫描失败被跳过的目标（扫描完成的那次响应带回；新一轮开始时清空）。
      *  返回 { items, setItems, stream, error, warnings }。 */
-    function useSessionScan({ source, query, epoch, t, onStart, onDshVersion }) {
+    function useSessionScan({ source, query, epoch, freshRef, t, onStart, onDshVersion }) {
       const [items, setItems] = useState([]); // 流式累计缓冲（scan 逐条按发现顺序插入）
       const [stream, setStream] = useState({ done: false, cursor: 0, total: 0, started: false });
       const [error, setError] = useState(null);
@@ -181,6 +187,8 @@
         const scanKey = source + "\u0000" + query;
         const isRefresh = scanKeyRef.current === scanKey;
         scanKeyRef.current = scanKey;
+        const fresh = !!(freshRef && freshRef.current);
+        if (freshRef) freshRef.current = false;
         (async () => {
           if (!isRefresh) setItems([]);
           let firstBatch = isRefresh;
@@ -195,7 +203,7 @@
           while (!cancelled && !done && !failed) {
             let r;
             try {
-              r = await postJson("/api-import/sessions", { source, query, epoch, after }, parsePanelResponse);
+              r = await postJson("/api-import/sessions", fresh && after === 0 ? { source, query, epoch, after, fresh: true } : { source, query, epoch, after }, parsePanelResponse);
             } catch (err) {
               failed = t("error.request", { msg: errorText(err) });
               break;
@@ -210,7 +218,7 @@
             done = data.done === true;
             if (typeof data.dshVersion === "number") onDshVersion(data.dshVersion);
             const batch = Array.isArray(data.sessions) ? data.sessions : [];
-            if (batch.length > 0) {
+            if (batch.length > 0 || (firstBatch && done && typeof data.error !== "string")) {
               // 流式期间纯追加（发现顺序，行不跳动、页面稳定）；扫描完成时一次性
               // 重排回时间倒序（单次排序事件，之后恒定）——不做每块全量重排
               // 刷新场景：首批整批替换（旧列表在新数据到达前一直可见）；其余照旧追加
@@ -591,7 +599,8 @@
       const [selected, setSelected] = useState(new Map()); // key → 会话条目
       const [importing, setImporting] = useState(false);
       const [result, setResult] = useState(null);
-      const [epoch, setEpoch] = useState(0); // 刷新 / 导入后自增 → 服务端新扫描键
+      const [epoch, setEpoch] = useState(nextSessionScanEpoch);
+      const freshRef = useRef(false); // 手动点击「刷新」时绕过 30s 进程内扫描缓存
       const [queryInput, setQueryInput] = useState(""); // 搜索框输入（未提交）
       const [query, setQuery] = useState(""); // 已提交的搜索词（请求用）
       const [page, setPage] = useState(0); // 当前页（0 基）
@@ -604,8 +613,16 @@
       const [contentMode, setContentMode] = useState(false);
       const [contentText, setContentText] = useState(""); // submitted content-search text
 
+      useEffect(() => {
+        const remote = clientHostCtx?.get("remote");
+        if (typeof remote?.$on === "function") {
+          // A removal from the live session list is only a signal to reread persistence.
+          return remote.$on("api-session/removed", () => setEpoch(nextSessionScanEpoch));
+        }
+      }, []);
+
       const { items, setItems, stream, error, warnings } = useSessionScan({
-        source, query, epoch, t,
+        source, query, epoch, freshRef, t,
         // 每轮扫描开始：清掉上一轮的导入结果、回到第一页
         onStart: () => { setResult(null); setPage(0); },
         // 「导入到」的默认目标跟随探测到的宿主会话格式版本：用户没选过（state 为空）时
@@ -619,6 +636,15 @@
       useEffect(() => { if (listEl) listEl.scrollTop = 0; }, [listEl, page, pageSize]);
       // 来源/搜索词/工作区变化 → 清空跨页选择（换页/刷新保留选择，支持跨页多选）
       useEffect(() => { setSelected(new Map()); }, [source, query, workspaceFilter, timeFilter]);
+      useEffect(() => {
+        if (!stream.done || error) return;
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const visibleKeys = new Set(items.map(itemKey));
+          const next = new Map([...prev].filter(([key]) => visibleKeys.has(key)));
+          return next.size === prev.size ? prev : next;
+        });
+      }, [stream.done, error, items]);
 
       // 显式选了 DSH 来源与 DSH 目标且**代次不同**（V3 ↔ V4）→ 底部多一个「导入所选并
       // 归档旧会话」按钮：导入按目标代次建新会话，同时把源会话在宿主里归档（迁移的收尾）。
@@ -651,7 +677,7 @@
           // 面板内黄条的「忽略警告」。有动作时 holdMs 更长（15s），够点。
           const skipped = force ? [] : alreadyImportedItems(data.results, items);
           // 忽略墓碑挡下的条目同样不能让结果只剩一个「跳过 1」：说清原因，并给一次
-          // 「仍然导入」（force 越权）的动作出口（永久解除仍是 /unignore）。
+          // 「仍然导入」（force 越权）的动作出口（永久解除仍是 /import-ignore remove）。
           const ignored = force ? [] : ignoredItems(data.results, items);
           const landed = landingToast(data.results, t);
           const skipLine = skipped.length > 0 ? t("toast.skipped", { n: skipped.length }) : "";
@@ -673,7 +699,7 @@
           if (donePath) {
             setItems((prev) => prev.map((s) => (s.sourcePath === donePath ? { ...s, importStatus: "imported" } : s)));
           } else {
-            setEpoch((n) => n + 1);
+            setEpoch(nextSessionScanEpoch);
           }
         } catch (err) {
           setResult(t("error.import", { msg: errorText(err) }));
@@ -692,19 +718,19 @@
         }
         setQuery(queryInput.trim());
         setPage(0);
-        setEpoch((n) => n + 1);
+        setEpoch(nextSessionScanEpoch);
       };
       const clearSearch = () => {
         setQueryInput("");
         setContentText("");
         setPage(0);
-        if (query) { setQuery(""); setEpoch((n) => n + 1); }
+        if (query) { setQuery(""); setEpoch(nextSessionScanEpoch); }
       };
       const toggleContentMode = () => {
         setContentMode((on) => !on);
         setContentText("");
         setPage(0);
-        if (query) { setQuery(""); setEpoch((n) => n + 1); }
+        if (query) { setQuery(""); setEpoch(nextSessionScanEpoch); }
       };
 
       // 行工具（预览 / 隐藏 / 删源 / 拖到侧栏工作区）：状态、请求与浮层都在 session-tools.js，
@@ -853,7 +879,7 @@
             hasItems: items.length > 0,
             onToggleAll: toggleAll,
             onClearSelection: () => setSelected(new Map()),
-            onRefresh: () => setEpoch((n) => n + 1),
+            onRefresh: () => { freshRef.current = true; setEpoch(nextSessionScanEpoch); },
             workspaceFilter, workspaceOptions,
             onWorkspaceFilter: (v) => { setWorkspaceFilter(v); setPage(0); },
             timeFilter,

@@ -32,8 +32,8 @@
         "clearSelection": "清空",
         "toast.skipped": "已跳过 {n} 个未变化 / 无法安全续写的对话",
         "toast.ignore": "重新导入为新会话",
-        // 被忽略墓碑挡下：说清被什么挡住、给两条出路（按钮 = force 一次性越权；文本点名 /unignore）
-        "toast.ignored": "{n} 个源被忽略记录挡下{reason}，未导入（永久解除：/unignore）",
+        // 被忽略墓碑挡下：说清被什么挡住、给两条出路（按钮 = force 一次性越权；文本点名 /import-ignore remove）
+        "toast.ignored": "{n} 个源被忽略记录挡下{reason}，未导入（永久解除：/import-ignore remove）",
         "toast.forceImport": "仍然导入",
         "refresh": "刷新",
         "refresh.title": "重新扫描；源文件未改时复用 scan-cache，通常几秒完成",
@@ -299,7 +299,7 @@
         "clearSelection": "Clear",
         "toast.skipped": "Skipped {n} conversation(s) that are unchanged or cannot be appended safely",
         "toast.ignore": "Re-import as a new session",
-        "toast.ignored": "{n} source(s) blocked by an ignore record{reason}; not imported (run /unignore to clear it permanently)",
+        "toast.ignored": "{n} source(s) blocked by an ignore record{reason}; not imported (run /import-ignore remove to clear it permanently)",
         "toast.forceImport": "Import anyway",
         "refresh": "Refresh",
         "refresh.title": "Rescan; unchanged files reuse scan-cache and finish in seconds",

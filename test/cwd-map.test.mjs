@@ -46,6 +46,39 @@ test('isEphemeralRunDir: 末段是纯时间戳的一次性运行目录识别（�
   assert.equal(isEphemeralRunDir(undefined), false)
 })
 
+test('isEphemeralRunDir: Qoder CN 两段式（日期目录 + 8 位 hex 目录）识别，真实项目不误伤', () => {
+  // 应识别：Qoder CN 每会话在 Qoder/<日期>/<sessionId 前 8 位> 下建工作目录
+  for (const p of [
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19\\f94265dd',
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-20\\133aacfb',
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-26\\b041f296',
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-10-09\\17536043',
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-11-20\\ee5860ec',
+    '/home/u/Qoder/2026_09_19/f94265dd',
+  ]) assert.equal(isEphemeralRunDir(p), true, p)
+
+  // 不应识别：真实项目、单段 hash、非 hex 末段、hex 但非日期前段、带后缀形态。
+  // 注：`…\Qoder\2026-09-19`（日期目录本身）判 ephemeral 是既有时间戳逻辑，
+  // 与 Qoder 无关；这里只测 Qoder 根与单段 hash。
+  for (const p of [
+    'C:\\Users\\takomi\\Documents\\Qoder',
+    'C:\\Users\\takomi\\Documents\\Qoder\\f94265dd',
+    'S:\\work\\WCIS',
+    'S:\\apps\\llm\\agentwork',
+    // 末段 8 位 hex 但前段不是日期 → 不判（真实项目子目录恰好 8 位 hex 名）
+    'S:\\proj\\some-nested\\f94265dd',
+    // 末段带后缀 → 不判（真实项目目录名恰好以 8 位 hex 结尾）
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19\\f94265dd-release',
+    // 末段 8 位 hex 但前段日期带后缀 → 不判
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19-release\\f94265dd',
+    // 末段不是 8 位 hex（UUID 全形 / 更长 hash）
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19\\f94265dd-3bae-4c7d-890a-467087527300',
+    'C:\\Users\\takomi\\Documents\\Qoder\\2026-09-19\\f94265dd00',
+    // 真实项目带日期目录的极端形态（不判：末段不是 hex）
+    'S:\\proj\\2026-09-19\\build',
+  ]) assert.equal(isEphemeralRunDir(p), false, p)
+})
+
 test('isHomePath: 主目录（含尾斜杠/大小写变体）判定，非主目录排除', () => {
   const home = homedir().replace(/[\\/]+$/, '')
   assert.equal(isHomePath(home), true)

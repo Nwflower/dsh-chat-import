@@ -1,7 +1,7 @@
 // .github/scripts/check-coverage.mjs — 覆盖率结构护栏（读 npm run coverage 的输出）
 //
-// 为什么需要：全局 line 95% 会盖住单文件的空洞 —— 实测 lib/ignore-command.mjs（/ignore 与
-// /unignore 命令）只有 18.6% 行覆盖，而 1403 个用例、95% 全局数字都照常绿。本脚本从覆盖率
+// 为什么需要：全局 line 95% 会盖住单文件的空洞 —— 曾实测 lib/ignore-command.mjs
+// 只有 18.6% 行覆盖，而 1403 个用例、95% 全局数字都照常绿。本脚本从覆盖率
 // 报告的树状行里解析每个文件的 line/branch，另加两类检查：
 //   1. 每个 lib 文件的行覆盖 ≥ FILE_MIN（与全局下限同口径）；
 //   2. 每个 lib 子目录的「逐文件行覆盖均值」≥ 该目录下限（防新目录整体偏薄）。
@@ -23,9 +23,7 @@ const DIR_MIN = {
   'lib/tools': 94,
 }
 // 已知空洞：显式记账，补完测试必须删条目（条目若已达标会被判陈旧）
-const KNOWN_GAPS = new Map([
-  ['lib/ignore-command.mjs', '18.6%：/ignore、/unignore、/ignores 三个命令没有用例（待补）'],
-])
+const KNOWN_GAPS = new Map([])
 
 const fileArg = process.argv.find((a) => a.startsWith('--file='))
 const text = fileArg ? readFileSync(fileArg.slice('--file='.length), 'utf8') : readFileSync(0, 'utf8')
