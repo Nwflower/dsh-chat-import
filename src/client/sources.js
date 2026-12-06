@@ -3,7 +3,7 @@
     const SOURCES = [
       // DSH 两代置顶（紧随「全部来源」）：这是本插件自己的会话格式，最常被用来做迁移/续聊
       "", "dsh", "dsh4", "claude-code", "codex", "chatgpt", "copilot-vscode", "copilot-cli", "cursor", "gemini", "antigravity", "reasonix",
-      "opencode", "opencowork", "mimocode", "teleagent", "kilocode", "zcode", "grokbuild", "openclaw", "pi", "omp", "hermes", "kimi", "qoder", "workbuddy", "codebuddy", "qwen", "trae", "doubao", "vibe", "codearts", "continue", "cline", "goose", "zed", "crush", "cherrystudio", "jcode",
+      "opencode", "opencowork", "mimocode", "teleagent", "kilocode", "zcode", "grokbuild", "openclaw", "pi", "omp", "hermes", "kimi", "qoder", "workbuddy", "codebuddy", "qwen", "trae", "trae-cn", "doubao", "vibe", "codearts", "continue", "cline", "goose", "zed", "crush", "cherrystudio", "jcode",
     ];
     // 「导入到」下拉：dsh3 / dsh4 = 建指定代次的 DSH 会话日志（宿主按 header.version 落盘），
     // 默认项由探测到的宿主版本决定（面板在首个扫描响应里带回 dshVersion）。其余值 = 转投到
@@ -14,7 +14,7 @@
       claude: "claude-code", codex: "codex", chatgpt: "chatgpt", "copilot-vscode": "copilot-vscode", "copilot-cli": "copilot-cli", cursor: "cursor",
       gemini: "gemini", antigravity: "antigravity", reasonix: "reasonix", opencode: "opencode", opencowork: "opencowork", mimocode: "mimocode", teleagent: "teleagent", kilocode: "kilocode", zcode: "zcode",
       grokbuild: "grokbuild", openclaw: "openclaw", pi: "pi", omp: "omp", hermes: "hermes", jcode: "jcode",
-      kimi: "kimi", qoder: "qoder", workbuddy: "workbuddy", codebuddy: "codebuddy", qwen: "qwen", trae: "trae", doubao: "doubao", vibe: "vibe", codearts: "codearts", continue: "continue", cline: "cline", goose: "goose", zed: "zed", crush: "crush", dsh: "dsh", dsh4: "dsh4", cherrystudio: "cherrystudio",
+      kimi: "kimi", qoder: "qoder", workbuddy: "workbuddy", codebuddy: "codebuddy", qwen: "qwen", trae: "trae", "trae-cn": "trae-cn", doubao: "doubao", vibe: "vibe", codearts: "codearts", continue: "continue", cline: "cline", goose: "goose", zed: "zed", crush: "crush", dsh: "dsh", dsh4: "dsh4", cherrystudio: "cherrystudio",
     };
     // 来源展示名（产品名不翻译）
     const SOURCE_LABELS = {
@@ -24,7 +24,7 @@
       kilocode: "Kilo Code",
       zcode: "ZCode", grokbuild: "Grok Build", openclaw: "OpenClaw", pi: "Pi", omp: "oh-my-pi", jcode: "jcode",
       hermes: "Hermes", kimi: "Kimi CLI", qoder: "Qoder CLI", workbuddy: "WorkBuddy", codebuddy: "CodeBuddy Code",
-      qwen: "QwenWork", trae: "Trae Work", doubao: "Doubao", vibe: "Mistral Vibe", codearts: "CodeArts Desktop", continue: "Continue", cline: "Cline", goose: "Goose", zed: "Zed", crush: "Crush", cherrystudio: "Cherry Studio",
+      qwen: "QwenWork", trae: "Trae Work", "trae-cn": "Trae CN", doubao: "Doubao", vibe: "Mistral Vibe", codearts: "CodeArts Desktop", continue: "Continue", cline: "Cline", goose: "Goose", zed: "Zed", crush: "Crush", cherrystudio: "Cherry Studio",
       // DSH 按会话日志代次拆两项（与 discovery 的 format 一一对应）：V0–V3 归 "dsh"，V4+ 归 "dsh4"。
       // 这里是中性短名（会话行提示/aria 用）；下拉里的完整展示名（「DSH V3 会话格式」）走 i18n。
       dsh: "DSH V3", dsh4: "DSH V4",
@@ -48,6 +48,8 @@
     SOURCE_BADGES.teleagent = { color: "#0B57D0", text: "TA" };
     // Trae 的官方图标不在当前静态图标包中 → 使用中性缩写卡，避免伪造品牌标。
     SOURCE_BADGES.trae = { color: "#3B82F6", text: "Tr" };
+    // Trae CN 同上：中性缩写卡（国内版，与 Trae Work 区分用不同底色）。
+    SOURCE_BADGES["trae-cn"] = { color: "#0EA5E9", text: "TC" };
     // 豆包也没有可信的矢量品牌标 → 同款中性缩写卡（不冒充品牌标）
     SOURCE_BADGES.doubao = { color: "#1E6FFF", text: "Db" };
     // Mistral Vibe 使用品牌橙色缩写卡

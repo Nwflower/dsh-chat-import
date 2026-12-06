@@ -41,6 +41,7 @@ database → one session; a directory → batch. Root shapes:
 | `codebuddy` | CodeBuddy Code CLI session JSONL (~/.codebuddy/projects) |
 | `qwen` | Qwen Work CN (千问办公) session JSONL (~/.qwenworkcn/projects) |
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
+| `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
 | `vibe` | Mistral Vibe CLI session directory (~/.vibe/logs/session) |
 | `codearts` | CodeArts Desktop session directory (~/.codearts/kernel/sessions) |
@@ -110,12 +111,23 @@ Every parameter is declared in the tool schema; this is what each one does.
 
 - `compacted` (claude, legacy alias) — importing the compaction summary is the default behavior now (native compaction checkpoints); the alias only exists for older callers.
 - `branch` (chatgpt) — `main` (default) imports the main thread only; `all` writes one session per branch path.
-- `sessionIds` (multi-session sources: chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / doubao / goose / zed / crush) — import only these source session ids.
+- `sessionIds` (multi-session sources: chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / goose / zed / crush) — import only these source session ids.
 - `fullHistory` (compaction-aware sources) — `true` imports the full history without native compaction checkpoints; default `false` respects compaction, so the model sees the summary checkpoint plus what follows.
 - `includeToolUseResult` (claude) — also import the structured `toolUseResult` sidecar (edit diffs via `structuredPatch` / `bashEditDiff`, questions/answers, exit codes and other scalar metadata) as text appended to each tool result. Default `false`; it grows large transcripts noticeably, and the flag is part of the argument fingerprint (changing it requires `force`).
 - `lineage` (hermes) — `tail` imports only lineage leaf sessions.
 - `lineageMode` (reasonix) — `canonical` (default) collapses proven recovery ancestors; `physical` writes one session per JSONL.
 - `parseFormat` (local-jsonl) — force a parser instead of auto-detecting; `generic` reads an interchange v1 document.
+
+## Trae CN
+
+`trae-cn` reads a Trae CN or TRAE SOLO CN `ModularData/ai-agent/database.db`.
+Keep the adjacent `database.db-wal` with the database so the import can include committed
+changes that have yet to be checkpointed.
+
+For an encrypted database, provide the SQLCipher key through a `trae-keys.json` or `keys.json`
+file next to the database, in `~/.config/trae-chat-exporter/`, or via `TRAE_CN_ENC_KEY` in the
+plugin host environment, in that order. `TRAE_CN_HMAC_KEY` is optional. A missing key is
+reported as `TRAE_CN_NO_KEY`.
 
 ## Re-import rules
 

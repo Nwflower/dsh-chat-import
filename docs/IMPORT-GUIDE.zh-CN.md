@@ -39,6 +39,7 @@
 | `codebuddy` | CodeBuddy Code CLI session JSONL (~/.codebuddy/projects) |
 | `qwen` | Qwen Work CN (千问办公) session JSONL (~/.qwenworkcn/projects) |
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
+| `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
 | `vibe` | Mistral Vibe CLI session directory (~/.vibe/logs/session) |
 | `codearts` | CodeArts Desktop session directory (~/.codearts/kernel/sessions) |
@@ -103,12 +104,21 @@
 
 - `compacted`（claude，历史别名）—— 现在导入压缩摘要本来就是默认行为（原生 compaction 检查点），这个别名只为旧调用方保留。
 - `branch`（chatgpt）—— `main`（默认）只导入主线程；`all` 按分支路径各写一个会话。
-- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / doubao / goose / zed / crush）—— 只导入这些源会话 id。
+- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / goose / zed / crush）—— 只导入这些源会话 id。
 - `fullHistory`（支持压缩的来源）—— 设为 `true` 时导入全量历史，不写原生 compaction 检查点；默认 `false` 尊重压缩，模型看到的是「摘要检查点 + 其后的内容」。
 - `includeToolUseResult`（claude）—— 把结构化的 `toolUseResult` 附属件也附到每条工具结果后面，包括经 `structuredPatch` / `bashEditDiff` 得到的编辑 diff、问答，以及退出码这类标量元数据。默认 `false`。它会让转录明显变大，而且这个参数属于参数指纹的一部分，改了要重导（`force`）。
 - `lineage`（hermes）—— `tail` 表示只导入 lineage 的叶子会话。
 - `lineageMode`（reasonix）—— `canonical`（默认）折叠已证实的恢复祖先；`physical` 每个 JSONL 导入一个会话。
 - `parseFormat`（local-jsonl）—— 跳过自动识别，强制指定解析器；`generic` 表示读 interchange v1 文档。
+
+## Trae CN
+
+`trae-cn` 读取 Trae CN 或 TRAE SOLO CN 的 `ModularData/ai-agent/database.db`。
+请保留同目录的 `database.db-wal`，以导入已经提交、尚未写回主库的会话。
+
+加密库的 SQLCipher 密钥按以下顺序读取：库旁的 `trae-keys.json` 或 `keys.json`、
+`~/.config/trae-chat-exporter/` 下的同名文件、插件宿主环境变量 `TRAE_CN_ENC_KEY`。
+`TRAE_CN_HMAC_KEY` 为可选项。缺少密钥时会报告 `TRAE_CN_NO_KEY`。
 
 ## 重导规则
 
