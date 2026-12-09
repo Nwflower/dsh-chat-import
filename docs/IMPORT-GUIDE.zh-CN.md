@@ -161,6 +161,15 @@ Codex 0.167+ 把已结束的历史会话压缩为 `rollout-*.jsonl.zst`，只有
 `orphanResults`），不可读行与疑似 secrets 另报（`skippedLines`、`secrets`），都不会让整份
 会话失败。
 
+## Cherry Studio
+
+`cherrystudio` 读取 Cherry Studio 应用数据目录下的 Claude 形态 JSONL 转录
+（`.claude/projects/<workspace>/<sessionId>.jsonl`）。按请求组（`requestId` 优先，
+否则 `message.id`）同时兼容两种写盘形态：增量前缀快照保留内容最全的一条；按块分片
+（带 `apiBlockIndex` 或无索引的互异单块 thinking / 正文 / 并行工具调用）按块分桶去重后
+按顺序拼回完整回复，避免丢正文或并行工具调用。折叠丢弃的冗余快照通过
+`collapsedSnapshots` 与 `collapsedChars` 上报。
+
 ## 相关
 
 - [USAGE.zh-CN.md](USAGE.zh-CN.md) —— 整个插件的用户文档（工具、面板、命令、设置）。

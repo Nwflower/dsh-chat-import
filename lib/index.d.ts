@@ -270,6 +270,9 @@ export interface ImportReport extends DecisionReport {
   /** 工具调用的原始参数 / 结果未在来源文件中持久化的条数。 */
   missingToolInputs?: number
   missingToolOutputs?: number
+  /** Cherry Studio 流式快照折叠丢弃的记录条数与内容载荷总字符数（>0 才占键）。 */
+  collapsedSnapshots?: number
+  collapsedChars?: number
   /**
    * Codex Desktop「导入外部 agent 会话」展平信封的还原计数（任一 > 0 才占键）：
    * calls = 还原的 tool-call 数、results = 配上调用的结果数、
@@ -356,6 +359,8 @@ export interface PreviewEntry {
   missingToolInputs?: number
   missingToolOutputs?: number
   droppedToolResultBlocks?: number
+  collapsedSnapshots?: number
+  collapsedChars?: number
   detectedFormat?: string
   detectedBy?: 'override' | 'marker' | 'path-hint' | 'content'
   bundle?: boolean

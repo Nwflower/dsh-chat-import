@@ -179,6 +179,18 @@ unpaired tool events are counted (`metaMessages`, `unknownEvents`,
 lines and suspected secrets are reported (`skippedLines`, `secrets`) — none of
 them fails the whole session.
 
+## Cherry Studio
+
+`cherrystudio` reads Claude-format JSONL transcripts stored under Cherry Studio's
+app data (`.claude/projects/<workspace>/<sessionId>.jsonl`). Both streaming
+snapshot forms are handled per request group (`requestId`, falling back to
+`message.id`): incremental prefix snapshots keep the fullest snapshot, while
+block-sharded replies (`apiBlockIndex` or distinct single-block shards for
+thinking, text, and parallel tool calls) are bucketed per block, deduplicated
+within each bucket, and merged back in block order so no prose or tool calls are
+lost. Discarded duplicate snapshots are reported in `collapsedSnapshots` and
+`collapsedChars`.
+
 ## Related
 
 - [USAGE.md](USAGE.md) — user documentation for the whole plugin (tools, panel, commands, settings).
