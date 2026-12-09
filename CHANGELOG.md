@@ -2,19 +2,45 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
-## [Unreleased]
+## [0.26.10] - 2026-12-09
 
-[中文](#cn-unreleased) | [English](#en-unreleased)
+[中文](#cn-0.26.10) | [English](#en-0.26.10)
 
-<h3 id="cn-unreleased">问题修复</h3>
+<h3 id="cn-0.26.10">新增功能</h3>
 
+- **新增 Trae CN 会话导入（`format: "trae-cn"`）**：支持读取 Trae CN 与 TRAE SOLO CN 的 SQLCipher v4 加密库 `ModularData/ai-agent/database.db`（同时校验页面 HMAC 并重放同目录 `database.db-wal` 中的已提交未 checkpoint 变更，亦兼容明文库）。密钥按库旁 `trae-keys.json` / `keys.json`、`traeCnKeys` 参数与 `TRAE_CN_ENC_KEY` 环境变量顺序解析；支持单库 / 目录导入、`sessionIds` 过滤、发现层与侧栏面板。
+- **新增西班牙语与巴西葡萄牙语 README**：新增 `README.es.md` 与 `README.pt-BR.md`，并在主 README 语言栏挂接。
+
+### 体验优化
+
+- **斜杠命令精简至 4 条并增强侧栏面板联动**：命令面收口为 `/import`、`/import-all`、`/import-doctor` 与 `/import-ignore`（移除 `/resume-claude`、`/resume-codex`、`/attach-workspaces`、`/mcp-status`、`/settings-suggest` 与 `/import-reset`）；Web GUI 中裸执行 `/import` 通过 `commandUi.decorate` 直接打开侧栏导入面板；面板手动刷新携带 `fresh: true` 绕过进程内扫描缓存。
+
+### 问题修复
+
+- **Cherry Studio 导入不再因 `apiBlockIndex` 分片丢失正文与并行工具调用（`format: "cherrystudio"`）**：原折叠器对同一次请求（`requestId` / `message.id`）只保留 `snapshotWeight` 最大的一条，当回复按 `apiBlockIndex` 分成 thinking / text / 并行 `tool_use` 多条记录写盘时，正文与并行工具调用会被误当旧前缀丢弃。现按组区分形态：带 `apiBlockIndex` 的组按索引分桶、桶内留权重最大一条再升序拼接 `message.content`（无索引的互异单块分片按同口径合并，纯增量前缀组维持留最长）；仅折叠 `assistant` 记录并按人类提问边界断开，修复 `tool_use` `input: null` 权重误判，并还原原始畸形行与 secrets 行号。公开结果、预览与渲染文案新增可选字段 `collapsedSnapshots` 与 `collapsedChars` 上报折叠丢弃的快照条数与载荷字符数。
 - **Qoder 每会话工作目录不再产生「一个会话一个工作区」碎片（`format: "qoder"`）**：Qoder 桌面端每次开会话都在 `Qoder/<日期>/<sessionId 前 8 位>` 新建工作目录，`isEphemeralRunDir` 此前只识别「末段是时间戳」的单段形态，漏判这种「日期目录 + 8 位 hex 目录」两段式，默认 `workspaceMode=auto` 会为每个会话就地建一个工作区、侧栏被碎片塞满。现在同时识别两段式（末段 8 位 hex + 倒数第二段完整日期），这类会话按 `per-project` 进未分组、`auto` 落专用导入工作区，不再产生日期名工作区。
 - **导入的 DSH 会话被删后，导入面板自动刷新**：此前该行停在「已导入」，点了没有反应。现在面板收到宿主的会话移除通知就重新扫描，该行变回未导入，可以重新导入；宿主会话列表暂时读不到时保留原状态。
+- **会话搜索缓存文件缺失时自动重建完整索引**：当文本缓存文件被移除但偏移记录仍在时，增量追加此前会只写入尾部或失败；现捕获 `ENOENT` 并从头重建整份转录的搜索缓存。
+- **斜杠命令多处行为修复**：`/import-ignore remove` 现支持已撤回且不在 `imports.json` 中的会话 id、多会话子键与斜杠归一，并补齐 `hidden` 标注；`/import-all` 拒绝 `auto` / `local-jsonl`、透传取消信号并单独汇总 `ignored`；`/import` 支持省略来源自动探测、含空格引号路径与 `budgetClampedFrom` 透传；`/import-doctor` 省略参数可一键运行；`chatImport.resumeSummary` 支持 Codex `.jsonl.zst`。
 
-<h3 id="en-unreleased">Bug Fixes</h3>
+<h3 id="en-0.26.10">New Features</h3>
 
+- **Trae CN session import (`format: "trae-cn"`)**: reads Trae CN and TRAE SOLO CN SQLCipher v4 encrypted `ModularData/ai-agent/database.db` stores (verifying page HMACs and replaying committed uncheckpointed frames from the adjacent `database.db-wal`, while also passing plain SQLite databases through). Keys are resolved from sibling `trae-keys.json` / `keys.json`, the `traeCnKeys` option, or `TRAE_CN_ENC_KEY`; single-file/directory import, `sessionIds` filtering, discovery, and the panel are wired in.
+- **Spanish and Brazilian Portuguese READMEs**: added `README.es.md` and `README.pt-BR.md`, linked from the top language switcher.
+
+### Improvements
+
+- **Trim slash commands to 4 and tighten sidebar panel integration**: consolidated the command surface to `/import`, `/import-all`, `/import-doctor`, and `/import-ignore` (removing `/resume-claude`, `/resume-codex`, `/attach-workspaces`, `/mcp-status`, `/settings-suggest`, and `/import-reset`); running bare `/import` in Web GUI opens the sidebar import panel via `commandUi.decorate`; manual panel refresh sends `fresh: true` to bypass the in-process scan cache.
+
+### Bug Fixes
+
+- **Cherry Studio import no longer drops reply text or parallel tool calls on `apiBlockIndex`-sharded transcripts (`format: "cherrystudio"`)**: the snapshot collapser previously kept only the single heaviest record per request (`requestId` / `message.id`), discarding prose and parallel `tool_use` blocks whenever a reply was written across separate `apiBlockIndex` records. Groups are now handled by shape: groups with `apiBlockIndex` are bucketed by index, deduplicated within each bucket by weight, and concatenated in ascending index order (distinct single-block shards without `apiBlockIndex` are merged the same way, while incremental prefix groups keep the longest snapshot); collapsing is restricted to `assistant` records and broken on human prompt boundaries, `tool_use` with `input: null` no longer outranks `{}` in weight, and original malformed-line / secret line numbers are preserved. Import results, previews, and rendered summaries now expose optional `collapsedSnapshots` and `collapsedChars` counters.
 - **Qoder per-session work directories no longer fragment the sidebar into one workspace per session (`format: "qoder"`)**: Qoder Desktop creates a new work directory at `Qoder/<date>/<first-8-of-sessionId>` for every session, but `isEphemeralRunDir` previously recognized only the single-segment timestamp shape, missing this two-segment `<date dir> + <8-hex dir>` layout. Under the default `workspaceMode=auto` each session therefore created its own workspace and flooded the sidebar. It now also recognizes the two-segment shape (last segment exactly 8 hex chars, preceded by a full date segment), routing such sessions to the ungrouped bucket under `per-project` and to the dedicated import workspace under `auto`.
 - **The import panel refreshes itself after an imported DSH session is deleted**: the row used to stay "imported" and clicking it did nothing. The panel now rescans when the host reports a removed session, and the row goes back to not imported so you can import it again. If the host session list cannot be read, the previous status is kept.
+- **Session search rebuilds the full index when a cache file disappears**: if a text cache file was removed while its saved byte offset remained, incremental updates could miss earlier content; `SearchIndex` now catches `ENOENT` on append and rebuilds the cache from the start of the transcript.
+- **Slash command fixes**: `/import-ignore remove` now handles retracted session IDs absent from `imports.json`, multi-session subkeys, and slash normalization with `hidden` labels; `/import-all` rejects `auto` / `local-jsonl`, forwards abort signals, and tallies `ignored` separately; `/import` supports omitted-source auto-detection, quoted paths with spaces, and `budgetClampedFrom`; `/import-doctor` runs with no arguments; `chatImport.resumeSummary` supports Codex `.jsonl.zst`.
+
+**Full Changelog**: [v0.26.9...v0.26.10](https://github.com/Nwflower/dsh-chat-import/compare/v0.26.9...v0.26.10)
 
 ## [0.26.9] - 2026-11-23
 
