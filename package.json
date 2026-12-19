@@ -35,6 +35,7 @@
     "lib/tools",
     "bin",
     "integrations/antigravity",
+    "integrations/codex",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",

@@ -123,10 +123,10 @@ flowchart TB
 
 - **零依赖 stdio MCP Server（`lib/mcp-server/server.mjs`）**：
   - 实现标准 JSON-RPC 2.0 换行分隔 MCP stdio 协议（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`），不引入额外 npm 依赖，所有诊断日志只写 `stderr`。
-  - 暴露 4 个低上下文开销工具：`chat_import_scan`、`chat_import_read`（支持 `summary | turns | full` 与 `turnOffset`/`turnLimit` 分页）、`chat_import_preview`、`chat_import_handoff`（后续阶段扩展 `chat_import_migrate` 与 `chat_import_bundle`）。
+  - 暴露 8 个低上下文开销工具：`chat_import_scan`、`chat_import_read`（支持 `summary | turns | full` 与 `turnOffset`/`turnLimit` 分页）、`chat_import_preview`、`chat_import_handoff`、`chat_import_codex`、`chat_import_panel` 和仅面板使用的 `chat_import_projects`、`chat_import_history`（后续阶段扩展 `chat_import_migrate` 与 `chat_import_bundle`）。
 - **CLI 扩展（[bin/dsh-chat-import.mjs](../bin/dsh-chat-import.mjs)）**：
   - 保留 `export-md`、`doctor`、`help` 向后兼容；
-  - 新增 `scan`、`read`、`handoff`、`mcp`、`install --target agy|...`。
+  - 新增 `scan`、`read`、`handoff`、`mcp`、`migrate --to codex|handoff|agy`、`install --target agy|codex`。
 - **原生插件集成目录（`integrations/`）**：
   - `integrations/antigravity/`：`plugin.json`、`mcp_config.json`、`skills/dsh-chat-import/SKILL.md`、`rules/chat-import-handoff.md`（通过 `agy plugin validate --strict` 校验）。
   - 后续依次补齐 `integrations/codex/`、`integrations/grok/`、`integrations/opencode/`。

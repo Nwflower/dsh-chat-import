@@ -177,3 +177,7 @@ Hermes 在 Windows 上默认扫描 `%LOCALAPPDATA%\hermes` 与 `~/.hermes`；`LO
 ## Antigravity 插件
 
 在仓库根目录运行 `bash docs/install/agy/install.sh`。详见[安装与验收说明](docs/install/agy/README.md)。
+
+## Codex Desktop 插件
+
+在仓库根目录运行 `bash docs/install/codex/install.sh`。详见[安装与验收说明](docs/install/codex/README.md)。

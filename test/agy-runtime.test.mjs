@@ -1,3 +1,4 @@
+import { URLSearchParams } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -152,7 +153,7 @@ test('makeNodeDiscoveryHost covers stat, readHead, readTail, readBytes, readLine
   assert.deepEqual(await host.listWorkspaces(), [])
 })
 
-test('discoverLocalSessions finds ANTIGRAVITY_HOME env root and applies query/limit filters', async () => {
+test('discoverLocalSessions filters ANTIGRAVITY_HOME and panel imports a selected session into Codex', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-agy-discover-'))
   const agyHome = join(home, 'custom-agy-home')
   const convId = '11111111-1111-4111-8111-111111111111'
@@ -192,6 +193,39 @@ test('discoverLocalSessions finds ANTIGRAVITY_HOME env root and applies query/li
   })
   assert.equal(filtered.returned, 1)
   assert.equal(filtered.sessions[0].format, 'antigravity')
+  const options = { home, env: { ANTIGRAVITY_HOME: agyHome }, target: 'codex', port: 0, token: 'panel-test' }
+  const db = new DatabaseSync(join(home, '.codex', 'state_5.sqlite'))
+  db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT, originator TEXT, archived INTEGER, updated_at INTEGER)')
+  db.close()
+  const server = await startAgySidecar(options)
+  const headers = { 'x-sidecar-token': options.token }
+  try {
+    const { port } = server.address()
+    const html = await httpCall(port, '/')
+    assert.match(html.text, /value="codex" selected>Codex 原生会话/)
+    assert.equal((await httpCall(port, '/api/scan')).status, 401)
+    const scan = await httpCall(port, '/api/scan?format=antigravity&query=Alpha', { headers })
+    const [entry] = JSON.parse(scan.text).sessions
+    const body = { path: entry.sourcePath, sessionId: entry.sessionId, format: entry.format, cwd: home }
+    const preview = await httpCall(port, '/api/read?' + new URLSearchParams({ ...body, target: 'codex' }), { headers })
+    assert.match(preview.text, /Run check/)
+    const result = await httpCall(port, '/api/codex', { method: 'POST', headers, body })
+    assert.equal(result.status, 200, result.text)
+    const out = JSON.parse(result.text)
+    assert.deepEqual(out.warnings, [])
+    assert.match(readFileSync(out.rolloutPath, 'utf8'), /Done check/)
+    const history = await httpCall(port, '/api/history', { headers })
+    assert.equal(JSON.parse(history.text).items[0].resumeCommand, out.resumeCommand)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+  const restarted = await startAgySidecar(options)
+  try {
+    const history = await httpCall(restarted.address().port, '/api/history', { headers })
+    assert.equal(JSON.parse(history.text).items[0].projectName, 'Codex')
+  } finally {
+    await new Promise(resolve => restarted.close(resolve))
+  }
 })
 
 test('readSessionAsIR reads Codex (.jsonl & .jsonl.zst), Claude, Grok Build, Antigravity, opencode V2 DB, DSH v4, and generic IR', async () => {

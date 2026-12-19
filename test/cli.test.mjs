@@ -119,6 +119,11 @@ test('CLI scan / read / handoff / install --target agy work end-to-end', () => {
   assert.equal(readFull.code, 0, readFull.stderr)
   assert.equal(JSON.parse(readFull.stdout).interchange, 'dsh-chat-import')
 
+  for (const args of [['migrate', '--to', 'codex', claudePath, '--from', 'claude'], ['install', '--target', 'codex']]) {
+    const result = runWithEnv([...args, '--codex-home', root, '--dry-run', '--json'])
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).dryRun, true)
+  }
   const handoffDry = runWithEnv(['handoff', claudePath, '--from', 'claude', '--cwd', root, '--dry-run', '--json'])
   assert.equal(handoffDry.code, 0, handoffDry.stderr)
   const handoffJson = JSON.parse(handoffDry.stdout)

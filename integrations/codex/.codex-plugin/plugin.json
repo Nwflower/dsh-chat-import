@@ -1,0 +1,15 @@
+{
+  "name": "dsh-chat-import",
+  "version": "0.26.10",
+  "description": "Import local coding agent sessions into new Codex threads.",
+  "requires_local_executor": true,
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "导入会话",
+    "shortDescription": "Continue local coding sessions in Codex",
+    "defaultPrompt": ["打开 Chat Import 面板，选择其他 Agent 的会话批量导入 Codex。"],
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read", "Write"]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dsh-chat-import": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@ai-workspace-lab/dsh-chat-import",
+        "mcp"
+      ]
+    }
+  }
+}

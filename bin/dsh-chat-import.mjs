@@ -11,6 +11,7 @@
 //   install --target agy [--dry-run]                     安装 AGY 原生插件包
 //   help                                                 打印帮助
 
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { runOfflineDoctor } from '../lib/doctor.mjs'
@@ -20,6 +21,8 @@ import { sessionJsonlToMarkdown } from '../lib/markdown.mjs'
 import { startStdioMcpServer } from '../lib/mcp-server/server.mjs'
 import { createAgyHandoff } from '../lib/runtime/agy-handoff.mjs'
 import { startAgySidecar } from '../lib/runtime/agy-sidecar.mjs'
+import { importSessionToCodex } from '../lib/runtime/commit-codex.mjs'
+import { installCodexPlugin } from '../lib/runtime/install-codex.mjs'
 import { installAgyPlugin } from '../lib/runtime/install-agy.mjs'
 import { discoverLocalSessions } from '../lib/runtime/node-host.mjs'
 import { readSessionAsIR } from '../lib/runtime/session-reader.mjs'
@@ -153,10 +156,19 @@ async function cmdRead(args) {
   return bundle.markdown
 }
 
-async function cmdHandoff(args) {
-  const { flags, positional } = parseFlags(args, new Set(['from', 'session', 'out-dir', 'cwd', 'max-turns']))
+async function cmdHandoff(args, command) {
+  const { flags, positional } = parseFlags(args, new Set(['to', 'codex-home', 'from', 'session', 'out-dir', 'cwd', 'max-turns']))
   const target = positional[0]
+  if (command === 'migrate' && !flags.to) throw new Error('Expected --to codex|handoff|agy')
   if (!target) throw new Error('用法：dsh-chat-import handoff <path> [--from <fmt>] [--cwd <dir>] [--dry-run]')
+  if (flags.to === 'codex') {
+    const result = await importSessionToCodex({
+      path: target, format: flags.from, sessionId: flags.session, cwd: flags.cwd,
+      codexHome: flags['codex-home'], registerIndex: !flags['no-register-index'], dryRun: Boolean(flags['dry-run']),
+    })
+    return JSON.stringify(result, null, 2)
+  }
+  if (flags.to && !['handoff', 'agy'].includes(flags.to)) throw new Error('Expected --to codex|handoff|agy')
   const res = await createAgyHandoff({
     format: flags.from,
     path: target,
@@ -180,10 +192,16 @@ async function cmdHandoff(args) {
 }
 
 async function cmdInstall(args) {
-  const { flags } = parseFlags(args, new Set(['target', 'plugin-dir']))
+  const { flags } = parseFlags(args, new Set(['target', 'plugin-dir', 'codex-home']))
   const target = flags.target || 'agy'
+  if (target === 'codex') {
+    return JSON.stringify(await installCodexPlugin({
+      codexHome: flags['codex-home'], pluginDir: flags['plugin-dir'], useNpx: Boolean(flags.npx),
+      dryRun: Boolean(flags['dry-run']), force: Boolean(flags.force),
+    }), null, 2)
+  }
   if (target !== 'agy' && target !== 'antigravity') {
-    throw new Error(`当前仅支持 --target agy（收到：${target}）`)
+    throw new Error(`当前仅支持 --target agy|codex（收到：${target}）`)
   }
   const res = await installAgyPlugin({
     pluginDir: flags['plugin-dir'],
@@ -213,9 +231,12 @@ const HELP = `dsh-chat-import — standalone CLI & MCP server
       读取并归一化任意来源会话
   dsh-chat-import handoff <path> [--from <fmt>] [--session <id>] [--cwd <dir>] [--out-dir <dir>] [--max-turns <n>] [--dry-run] [--force] [--json]
       生成 AGY（Antigravity）交接包（.handoff.md + .interchange.json）
+  dsh-chat-import ui --target codex [--codex-home <dir>]
+      启动本机 Chat Import 批量导入面板
   dsh-chat-import mcp
       启动 stdio MCP Server（供 AGY / Codex / Grok / opencode / Claude 挂载）
-  dsh-chat-import install --target agy [--plugin-dir <dir>] [--npx] [--dry-run] [--force] [--json]
+  dsh-chat-import migrate --to codex|handoff|agy <path> [--from <fmt>] [--session <id>] [--cwd <dir>] [--codex-home <dir>] [--no-register-index] [--dry-run] [--json]
+  dsh-chat-import install --target agy|codex [--codex-home <dir>] [--plugin-dir <dir>] [--npx] [--dry-run] [--force] [--json]
       安装 AGY 原生插件包（skills + rules + mcp_config.json）
   dsh-chat-import help
 `
@@ -228,7 +249,13 @@ async function main() {
       return
     }
     if (cmd === 'ui') {
-      const server = await startAgySidecar()
+      const { flags } = parseFlags(args, new Set(['target', 'codex-home']))
+      const token = flags.target === 'codex' ? randomUUID() : undefined
+      const onPlacement = flags['desktop-bridge'] && token
+        ? batch => console.log('CHAT_IMPORT_PLACEMENT ' + JSON.stringify(batch))
+        : undefined
+      const server = await startAgySidecar({ target: flags.target, codexHome: flags['codex-home'], token, onPlacement })
+      if (token) console.log('Chat Import http://127.0.0.1:' + server.address().port + '/#' + token)
       const shutdown = () => {
         server.close(() => process.exit(0))
       }
@@ -241,7 +268,7 @@ async function main() {
     else if (cmd === 'doctor') output = await cmdDoctor()
     else if (cmd === 'scan') output = await cmdScan(args)
     else if (cmd === 'read') output = await cmdRead(args)
-    else if (cmd === 'handoff') output = await cmdHandoff(args)
+    else if (cmd === 'handoff' || cmd === 'migrate') output = await cmdHandoff(args, cmd)
     else if (cmd === 'install') output = await cmdInstall(args)
     else output = HELP
     process.stdout.write(output.endsWith('\n') ? output : output + '\n')

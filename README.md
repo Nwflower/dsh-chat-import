@@ -177,3 +177,7 @@ On Windows, Hermes discovery scans `%LOCALAPPDATA%\hermes` and `~/.hermes`, fall
 ## Antigravity plugin
 
 Run `bash docs/install/agy/install.sh` from the repository checkout. See the [installation and verification guide](docs/install/agy/README.md).
+
+## Codex Desktop plugin
+
+Run `bash docs/install/codex/install.sh` from the repository checkout. See the [installation and verification guide](docs/install/codex/README.md).

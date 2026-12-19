@@ -114,10 +114,12 @@ const hostRemoveOwnedStyles = (document, id) => {
 
 const unclaimedByHostSelector = (el) => el.matches('style:not([data-plugin])')
 
-test('标记值 = 包名 = 模块 entry 名（宿主按 entry 名记账，改一个必须改三个）', () => {
+test('样式标记、Cordis 插件名与模块 entry 使用不含 npm scope 的名称', () => {
   const document = createFakeDom()
   const mod = loadStyleModule(document)
-  assert.equal(mod.PLUGIN_ID, pkg.name, 'data-plugin 必须等于 package.json 的 name')
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.equal(mod.PLUGIN_ID, pkg.name.split('/').at(-1))
+  assert.equal(mod.PLUGIN_ID, patch.match(/name:\s*(\S+)/)[1])
   assert.match(source, new RegExp('__ModuleLoader__\\.load\\(\\{\\s*\\n\\s*id: "' + mod.PLUGIN_ID + '"'), 'bundle 的模块 id 必须等于同一个包名')
   assert.equal(mod.SETTINGS_NAV_PLUGIN_CSS, mod.PLUGIN_ID + '/settings-nav.css', 'data-plugin-css 要用本插件自己的键')
   assert.notEqual(mod.FOREIGN_SHEET_PLUGIN, mod.PLUGIN_ID, '被挪走的外来样式表不能落在任何包名上')
