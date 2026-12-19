@@ -173,3 +173,11 @@ On Windows, Hermes discovery scans `%LOCALAPPDATA%\hermes` and `~/.hermes`, fall
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/chart?repos=Nwflower/dsh-chat-import&type=date&legend=top-left&sealed_token=sAq09Z4DmwD843pzhg7azZtfXs8zW_Xij3fvCo3Ns1BGAgNeP_Zl1xU9YiUacS74_EzDXKHFpW3Bfj13ClcEMRzAhh4mVrl4a20ijURAGU_Oz6RROQYDYw)](https://www.star-history.com/?type=date&repos=Nwflower%2Fdsh-chat-import)
+
+## Antigravity plugin
+
+Run `bash docs/install/agy/install.sh` from the repository checkout. See the [installation and verification guide](docs/install/agy/README.md).
+
+## Codex Desktop plugin
+
+Run `bash docs/install/codex/install.sh` from the repository checkout. See the [installation and verification guide](docs/install/codex/README.md).

@@ -1,0 +1,31 @@
+{
+  "name": "dsh-chat-import",
+  "displayName": "DSH Chat Import",
+  "version": "0.26.10",
+  "logo": "assets/logo.svg",
+  "description": "Scan, read, and import conversation history from 30+ AI coding agents (Codex, Grok Build, opencode, Claude Code, DeepSeek Harness, Antigravity) into Antigravity via MCP and structured handoff bundles.",
+  "suggestedPrompts": [
+    "Scan my recent Codex, Grok Build, and opencode sessions",
+    "Read the latest Codex session and summarize unfinished work",
+    "Create an Antigravity handoff bundle from an external session"
+  ],
+  "author": {
+    "name": "ai-workspace-lab",
+    "url": "https://github.com/ai-workspace-lab/dsh-chat-import"
+  },
+  "keywords": [
+    "chat-import",
+    "session-migration",
+    "codex",
+    "opencode",
+    "grok-build",
+    "claude-code",
+    "deepseek-harness",
+    "antigravity",
+    "handoff",
+    "mcp"
+  ],
+  "homepage": "https://github.com/ai-workspace-lab/dsh-chat-import",
+  "repository": "https://github.com/ai-workspace-lab/dsh-chat-import",
+  "license": "MIT"
+}

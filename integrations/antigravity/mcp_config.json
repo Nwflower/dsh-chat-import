@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "import": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "dsh-chat-import",
+        "mcp"
+      ]
+    }
+  }
+}

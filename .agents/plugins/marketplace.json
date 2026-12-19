@@ -1,0 +1,10 @@
+{
+  "name": "dsh-chat-import-local",
+  "plugins": [
+    {
+      "name": "dsh-chat-import",
+      "source": { "source": "local", "path": "./integrations/codex" },
+      "interface": { "displayName": "导入会话" }
+    }
+  ]
+}
