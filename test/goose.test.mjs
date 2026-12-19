@@ -3,7 +3,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { convertGooseJson, gooseDataDir, gooseSessionsDir, gooseDefaultDbPath } from '../lib/convert/goose.mjs'
 import { SESSION_FORMAT_VERSION } from '../lib/convert/core.mjs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { apply } from '../lib/index.mjs'
@@ -254,17 +254,17 @@ test('非 Goose 结构（无 messages 数组 / 非法 JSON）→ skipReason，�
 })
 
 test('路径解析：GOOSE_PATH_ROOT 仅绝对路径生效，三平台默认根各自正确', () => {
-  const home = join('home', 'u')
-  const p = join   // 本机平台口径（跨平台断言用 posix.join/win32.join 显式指定）
-  assert.equal(gooseDataDir(home, { GOOSE_PATH_ROOT: join('rel', 'root') }, process.platform),
+  const home = posix.join('home', 'u')
+  const p = posix.join
+  assert.equal(gooseDataDir(home, { GOOSE_PATH_ROOT: join('rel', 'root') }, 'linux'),
     p(home, '.local', 'share', 'goose'))
   assert.equal(gooseDataDir(home, { GOOSE_PATH_ROOT: 'D:\\g' }, 'win32'), 'D:\\g\\data')
   assert.equal(gooseDataDir('/h/u', { GOOSE_PATH_ROOT: '/mnt/d/g' }, 'linux'), '/mnt/d/g/data')
-  assert.equal(gooseSessionsDir(home, {}, process.platform), p(home, '.local', 'share', 'goose', 'sessions'))
+  assert.equal(gooseSessionsDir(home, {}, 'linux'), p(home, '.local', 'share', 'goose', 'sessions'))
   assert.equal(gooseSessionsDir('/h/u', {}, 'darwin'), '/h/u/Library/Application Support/Block/goose/sessions')
   assert.equal(gooseSessionsDir('C:\\Users\\u', { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'win32'),
     'C:\\Users\\u\\AppData\\Roaming\\Block\\goose\\data\\sessions')
-  assert.equal(gooseDefaultDbPath(home, {}, process.platform), p(home, '.local', 'share', 'goose', 'sessions', 'sessions.db'))
+  assert.equal(gooseDefaultDbPath(home, {}, 'linux'), p(home, '.local', 'share', 'goose', 'sessions', 'sessions.db'))
 })
 
 // ---- import_goose 集成（真实 SQLite 临时库） ----

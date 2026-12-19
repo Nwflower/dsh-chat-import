@@ -67,3 +67,77 @@ test('CLI doctor：按插件同一 registry 目录对账磁盘会话目录，点
   assert.match(out.stdout, /找不到会话目录：import-b/)
   assert.match(out.stdout, /不在 registry 里.*import-stray/)
 })
+
+function runWithEnv(args, extraEnv = {}) {
+  const res = spawnSync(process.execPath, [CLI, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...extraEnv },
+  })
+  return { code: res.status, stdout: res.stdout, stderr: res.stderr }
+}
+
+test('CLI scan / read / handoff / install --target agy work end-to-end', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-cli-agy-'))
+  const scanDir = join(root, 'scan-root')
+  mkdirSync(scanDir, { recursive: true })
+  const claudePath = join(scanDir, 'cl-cli-1.jsonl')
+  writeFileSync(claudePath, [
+    JSON.stringify({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      timestamp: '2026-01-01T00:00:00Z',
+      cwd: root,
+      sessionId: 'cl-cli-1',
+      message: { role: 'user', content: 'Run CLI check' },
+    }),
+    JSON.stringify({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      timestamp: '2026-01-01T00:00:01Z',
+      sessionId: 'cl-cli-1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'CLI check ok' }] },
+    }),
+  ].join('\n'))
+
+  const scanRes = runWithEnv(['scan', '--from', 'claude', '--path', claudePath, '--json'], { HOME: root, USERPROFILE: root })
+  assert.equal(scanRes.code, 0, scanRes.stderr)
+  const scanJson = JSON.parse(scanRes.stdout)
+  assert.equal(scanJson.returned, 1)
+  assert.equal(scanJson.sessions[0].format, 'claude')
+
+  const readSummary = runWithEnv(['read', claudePath, '--from', 'claude', '--mode', 'summary', '--json'])
+  assert.equal(readSummary.code, 0, readSummary.stderr)
+  assert.equal(JSON.parse(readSummary.stdout).summary.turns, 1)
+
+  const readTurns = runWithEnv(['read', claudePath, '--from', 'claude', '--mode', 'turns', '--offset', '0', '--limit', '1'])
+  assert.equal(readTurns.code, 0, readTurns.stderr)
+  assert.equal(JSON.parse(readTurns.stdout).turns.length, 1)
+
+  const readFull = runWithEnv(['read', claudePath, '--from', 'claude', '--mode', 'full'])
+  assert.equal(readFull.code, 0, readFull.stderr)
+  assert.equal(JSON.parse(readFull.stdout).interchange, 'dsh-chat-import')
+
+  const handoffDry = runWithEnv(['handoff', claudePath, '--from', 'claude', '--cwd', root, '--dry-run', '--json'])
+  assert.equal(handoffDry.code, 0, handoffDry.stderr)
+  const handoffJson = JSON.parse(handoffDry.stdout)
+  assert.equal(handoffDry.code, 0)
+  assert.equal(handoffJson.dryRun, true)
+  assert.equal(handoffJson.targetAgent, 'antigravity')
+
+  const installDry = runWithEnv(['install', '--target', 'agy', '--plugin-dir', join(root, 'agy-plugin'), '--dry-run', '--json'])
+  assert.equal(installDry.code, 0, installDry.stderr)
+  const installJson = JSON.parse(installDry.stdout)
+  assert.equal(installJson.target, 'antigravity')
+  assert.equal(installJson.dryRun, true)
+  assert.ok(installJson.mcpConfig.mcpServers.import)
+
+  const badInstall = runWithEnv(['install', '--target', 'unknown-agent'])
+  assert.equal(badInstall.code, 1)
+  assert.match(badInstall.stderr, /--target agy/)
+
+  const badRead = runWithEnv(['read'])
+  assert.equal(badRead.code, 1)
+  assert.match(badRead.stderr, /用法/)
+})
