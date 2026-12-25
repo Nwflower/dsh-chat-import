@@ -129,6 +129,13 @@ export function makePersistence({ omit = [], unreadable = false, locate } = {}) 
 
 export function makeHandlePersistence(store) {
   const sess = (id) => store.sessions.get(id)
+  const appendTo = (id, events) => {
+    const target = sess(id)
+    for (let i = 0; i < events.length; i++) {
+      if (events[i].seq !== target.events.length + i) throw new Error('append seq 不连续: ' + String(events[i] && events[i].seq))
+    }
+    target.events.push(...events)
+  }
   return {
     sessions: store.sessions,
     async list() {
@@ -139,20 +146,22 @@ export function makeHandlePersistence(store) {
       store.sessions.set(header.id, { meta: header, events: [] })
       return {
         header,
-        async append(events) {
-          const target = sess(header.id)
-          for (let i = 0; i < events.length; i++) {
-            if (events[i].seq !== target.events.length + i) throw new Error('append seq 不连续: ' + String(events[i] && events[i].seq))
-          }
-          target.events.push(...events)
-        },
+        async append(events) { appendTo(header.id, events) },
         async flush() {},
         async close() {},
       }
     },
     async open(id, access) {
       if (!store.sessions.has(id)) throw new Error('unknown session ' + id)
-      if (access !== 'read') throw new Error('tests only expose a read lease: ' + access)
+      if (access === 'write') {
+        return {
+          header: sess(id).meta,
+          async append(events) { appendTo(id, events) },
+          async flush() {},
+          async close() {},
+        }
+      }
+      if (access !== 'read') throw new Error('unknown session access: ' + access)
       return {
         header: sess(id).meta,
         async read(offset = 0) { return { events: sess(id).events.slice(offset) } },

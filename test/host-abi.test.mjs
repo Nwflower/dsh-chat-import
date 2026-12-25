@@ -40,7 +40,7 @@ test('ABI 哨兵在注册期检查两版宿主的信号', () => {
     '守卫应接受新版宿主的 ToolsService')
   assert.match(toolsSource, /typeof\s+\w+\.TOOL_RUNTIME_SCHEDULER\s*===\s*'symbol'/,
     '守卫应接受旧版宿主的 TOOL_RUNTIME_SCHEDULER')
-  assert.match(toolsSource, /requires\s+>=\s*0\.1\.0-rc\.6\s+<\s*0\.3\.0/,
+  assert.match(toolsSource, /requires\s+>=\s*0\.1\.0-rc\.6\s+<\s*0\.5\.0/,
     '守卫报错文案应点名 dsh-tools 的版本区间')
   // 检查必须在 registerTools 内（运行期）而不是模块顶层（链接期）。
   assert.ok(toolsSource.indexOf('export function registerTools') < toolsSource.indexOf('const hasHostAbi'),

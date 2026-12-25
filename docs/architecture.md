@@ -75,7 +75,7 @@
 ## D8. 会话格式 V3/V4 双形状：读侧形状无关，写侧按宿主版本分流（2026-09 定）
 
 - **背景**：DSH 会话格式 V4 把工具结果从「在 `role: 'user'` 里包一个 `tool-result` 块」提升为顶层的 `role: 'tool'` 消息。实测下来，两个方向都会被拒：V4 形状写进已经装好的 V3 宿主，核心 Session 要求存在且仅存在一个与 `source.callId` 匹配的 `tool-result` 包装；V3 形状写进 V4 的原生准入，报「requires a tool-role message」；而在 `user/message` 里再带 `tool-result` 包装，本身已经是 V4 的退休语法。两种形状互斥，插件不可能只发一种。
-- **决定**：读侧不看形状。`toolResultOf(ev)` 是读取工具结果的唯一入口，反向导出、校验、Markdown 渲染都走它，不关心事件来自哪个版本。写侧只在一个边界分流：`prepareHostEvents(events, sessionId, version, hostVersion)` 依次过 `shapeToolResults`、`shapeMessageSources`、`shapeReplaceOps`。宿主原生代次优先取 `sessionPersistence` 的显式版本（`formatVersion` / `currentVersion`），其次取 `sessions.prepare()` 构造的分离会话 header。这个会话不注册、不落盘，空库也能读到原生代次。缺少这两个信号时取已持久化 header 的最大版本，再兜底为 3。新导入默认采用原生代次。续写或显式选择目标代次时，事件按目标形状写入，替换标记的字段名还需匹配宿主的原生代次。已经是目标形状的事件原样通过。
+- **决定**：读侧不看形状。`toolResultOf(ev)` 是读取工具结果的唯一入口，反向导出、校验、Markdown 渲染都走它，不关心事件来自哪个版本。写侧只在一个边界分流：`prepareHostEvents(events, sessionId, version, hostVersion)` 依次过 `shapeToolResults`、`shapeMessageSources`、`shapeReplaceOps`。宿主原生代次优先取 `sessionPersistence` 的显式版本（`formatVersion` / `currentVersion`），其次取 `sessions.prepare()` 构造的分离会话 header。这个会话不注册、不落盘，空库也能读到原生代次。缺少这两个信号时取已持久化 header 的最大版本，再兜底为 3。**2026-12 补：DSH 0.4.0 的 `sessions.prepare` 改收 SessionData，这个 id 探针会抛错被跳过；有 `sessionData` 服务且空库无 header 可读的宿主兜底为 4，旧世代仍兜底 3（见 D28）。**新导入默认采用原生代次。续写或显式选择目标代次时，事件按目标形状写入，替换标记的字段名还需匹配宿主的原生代次。已经是目标形状的事件原样通过。
 - **代价**：两种形状都要有测试覆盖（`test/format-version.test.mjs` 锁住双向转换、幂等和畸形输入直通）。写 V4 时，V4 的其他变更也得跟上：
   - `source.kind='plugin'` 被 V4 退役了（迁移器会改写为 `plugin:<name>`，读路径直接拒绝 `plugin`）。导入自产的上下文注入与 system head 因此由 `shapeMessageSources` 同步改写，并且逐条照抄宿主 `dsh-session-format-v3-to-v4` 的 `producerKind()`（`RENAMED_PRODUCERS`、同名生产者表，加上 system 角色的特例）。
   - 压缩检查点的生产者 kind 是 `compact-checkpoint`。宿主 `isCompactCheckpointSource` 只认这个值，压缩 invariant、会话引用投影、trajectory 折叠也都吃它；只发 `plugin:compact` 的话，检查点在宿主眼里会退化成一条普通的 user 消息。
@@ -234,6 +234,8 @@
 - **代价**：会话 header 的 cwd 可能不再是源 cwd（源 cwd 不可用时，会改写成落点工作区）。这样做是为了「导入的会话一定能被看到」：工具会在落点目录里执行，而不是一个本机根本不存在的源路径。`workspaceMode` 的三个取值因此有了实质差别——此前 `auto` 与 `per-project` 是同义的。
 - **重审条件**：宿主允许一条会话同时属于多个工作区，或者允许在挂接时改写 header 的 cwd（提供 relocate API）时，可以回到「保持源 cwd 加显式分组」的组合。宿主暴露 workspace 事件或 GC 时，空工作区清理可以做成自动的，而不是一个按钮。
 
+**0.4.0 修订（2026-12）**：宿主 workspace 存储域升到 v3，`Workspace.path` 消失（改为 `defaultEnvironmentId` → `workspaceRegistry.environments.mainDirectory(id)`，唯一读取点在 `lib/workspace-ref.mjs`），`attachSession` 不再比较 cwd。归组前置仍然保留：`header.cwd` 现在承诺的是会话在哪个目录里工作（工具执行目录），且目标工作区仍是创建前选定；失败照实回 `attach-failed`，不能因为宿主放宽校验就回退到「先建后挂」的旧做法。空工作区清理与归档监听也改用环境主目录。
+
 ## D17. 客户端只消费注入服务的例外：官方 UI primitives 的 Toast（2026-09 定）
 
 - **背景**：导入落点以前只写在面板的结果栏里，也就是面板内的一行文本。批量导入时，用户可能已经切走 tab 或收起右栏，于是「导进去了，但不知道导到哪」。这和 D16 修的那个困惑是同一个来源。
@@ -373,6 +375,8 @@
   - 本机实测：`dsh4` 的无标题条目从 214 条降到 87 条；`dsh-claude-style` 由 63 和 43 两组并回 106 一组。
 - **重审条件**：宿主把标题并入 `sessionPersistence.list()` 的 header（或提供列表级的标题面）时，这一层整体删除。宿主移除或改名 `sessionProjectionCache` 时，退回「大 `.zstd` 没有标题」；届时再评估按头部窗口流式解压——只解前 256KB 压缩字节。本机实测，127 个日志全部能取到会话头，125 个能取到标题，代价约 70ms 一个文件。
 
+**0.4.0 修订（2026-12）**：`ctx.sessionProjectionCache` 的 `cachedSnapshot` / `cachedPredecessorTitle` 已移除；标题提示改读 `ctx.sessionProjections.getProjectionsFromCache(header, ['title'])`，当前代次无块时带 `{ acceptLowerFormatVersion: true }` 重读一次，旧宿主仍退回旧服务的同名读取。导入后的投影预热 `coldSnapshot` 在 0.4.0 也没有替代写入口：走新 `sessionData.create` 的导入由宿主会话创建 / `turn/end` 的必写点自行落缓存；拿不到旧写入口时 `warmProjection` 返回 false，不改判导入、也不伪造投影。
+
 ---
 
 ## D24. 对外暴露 `chatImport` Host Service，批量入口只留一份编排（2026-10 定）
@@ -442,3 +446,22 @@
   - 旧配额层（resolveFooterSize / needsFooterWrap / footerLaneAvailable / claimsFooterRow）与宽度镜像删除：对「整宽占用者」不再主动换行，改为固定内容宽 / icon 形态共存；整宽自占一行只在容器本就纵排/换行时出现。
   - 焦点环用 focus/blur + `matches(':focus-visible')` 近似（内联样式写不了伪类）：环状态在 focus→blur 之间冻结，不随输入方式动态更新，属规范允许的近似。
 - **重审条件**：宿主落地规范对上游的建议（`.footerActions` 补 gap/padding、owner props 扩展为 `{wide, count, showLabel}`、官方 FooterAction 组件）时，删除测量与自带 margin，几何与折叠交还宿主。
+
+---
+
+## D28. 兼容 DSH 0.4.0：按能力探测两代宿主接口（2026-12 定）
+
+**背景**：DSH 0.4.0-alpha.1 的 plugin 兼容检查读 `engines.dsh`（否则逐个匹配 `@deepseek-ai/dsh*` peer），旧声明把 `dsh-tools` 卡在 `<0.3.0`，bundle 直接被 `incompatible-version` 拒绝。跨过 0.2.x 的契约变化也不止声明：0.4.0 的 `agents.create` 只收空会话（带 seed 抛 `AGENT_INVALID_OPTIONS`），会话数据改经 `ctx.sessionData`；`SessionPersistence` 移除了服务级 `append`；workspace 存储 v3 移除了 `Workspace.path`；`sessionProjectionCache` 的旧读取门面没了；`agent/session-start` 事件也没了。
+
+**决定**：
+1. **版本门**：`engines.dsh` 声明 `>=0.1.5-rc.1 <0.5.0`，统一由它决定（DSH 用 `includePrerelease` 匹配）；`dsh-tools` peer 的上限同步放宽到 `<0.5.0`，避免安装器层面的旧上限。
+2. **新建会话**：0.4.0 先 `ctx.sessionData.create(id, meta, { seed })` 得到可写 SessionData，再 `ctx.agents.createFromData(data, { agentOptions, setup })` 移交所有权；不再向 `agents.create` 传 seed。旧宿主保持 `agents.create` 路径；同代次才走 agent 路径。把默认 preset 写进 meta、`agentOptions` 绑定默认模型、setup 里 mount preset 都保留。`sessionData.create` 抛错仍回退旧写入面；`createFromData` 一旦接管 data（失败也由它关闭）便不再回退重写。
+3. **空库代次探测**：0.4.0 的 `sessions.prepare(data, options)` 改收 SessionData，旧的 id 探针失效；有 `sessionData` 服务且无 header 可读时按该世代原生格式 4 兜底，没有该服务的旧宿主继续兜底 3（D8 的 2026-12 补）。
+4. **增量续写**：旧服务级 `append` 保留为第一分支；0.4.0 下若 `ctx.sessions.get(id)` 有活 Session（写租约在它手里），按 `[type, data, opts]` 元组调用 `Session.append` 并 `ctx.sessions.flush(session)`，seq 由宿主按当前日志分配（必须与尾片 seq 对齐，不一致大声拒绝）；没有活 Session 时用 `sessionPersistence.open(id, 'write')` 的 SessionHandle `append` / `flush` / `close`。
+5. **工作区 v3**：唯一主目录读取件 `lib/workspace-ref.mjs` 先认旧 `path` / `cwd`，否则 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`；`workspace-group`、`cwd-map`、`purge`、`session-actions`、`ignore-watch` 全部走它。`knownWorkspacePaths` 同时读 `$DSH_HOME/storages/workspace.json` 的 v3 环境 resources，递归收集 `path` / `cwd`。`ignore-watch` 在 environments 变更时刷新主目录快照。
+6. **投影缓存**：标题提示改读 `ctx.sessionProjections.getProjectionsFromCache`（先 `['title']`，再带 `acceptLowerFormatVersion: true`），旧 `sessionProjectionCache` 保留为回退；`warmProjection` 在 0.4.0 无 `coldSnapshot` 时返回 false，新路径的缓存由宿主 `session/created` / `turn/end` 必写点生成。
+7. **启动监听**：`agent/session-start` 改为 `agent/created`（payload 多 `source`，旧宿主两个事件都有）；`lib/agent-start.mjs` 同时订阅两代并以 Agent 对象 WeakSet 去重，迁移提示与上下文桥接共用它。
+
+**代价**：两代接口分支并存，测试要同时覆盖旧/新形状（`test/host-040-compat.test.mjs` + 原有用例）。0.4.0 走活 Session 的增量续写由 `Session.append` 生成事件，`time` 是写入当下（旧拼写保留源时间），seq 由宿主分配而非沿用尾片；这牺牲了来源时间戳。`engines.dsh` 覆盖到 `<0.5.0` 是当前验证边界（0.4.0 仍是 alpha.1），0.5 必须重新对照升级指南。
+
+**重审条件**：宿主把 SessionData 与 Agent 的创建合回一个稳定 API、或给 `SessionPersistence` 重新提供服务级续写，就删掉旧分支；0.5 发布或 0.4 的 alpha 系列改动这些 surface 时重跑升级指南核对并更新上限。

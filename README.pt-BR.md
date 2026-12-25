@@ -81,7 +81,7 @@
 
 ## Instalação
 
-> Requer dsh 0.1.5-rc.1 ou posterior. Verificado nas séries 0.1.x e 0.2.x; dsh-tools deve atender ao intervalo `>=0.1.0-rc.6 <0.3.0`.
+> Requer dsh `>=0.1.5-rc.1 <0.5.0`. Verificado nas séries 0.1.x–0.3.x e em 0.4.0-alpha.1; `engines.dsh` declara esse intervalo.
 > Por padrão, as importações usam o formato nativo de sessões do host, mesmo quando o armazenamento de sessões do DSH está vazio.
 
 1. Instale pelo terminal

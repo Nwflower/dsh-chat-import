@@ -1,6 +1,6 @@
 // test/prompt-hint.test.mjs — REQ-53 新会话开始迁移提示
 //
-// mock ctx（真实 node:fs 包装供 discovery host）+ 模拟 agent/session-start：
+// mock ctx（真实 node:fs 包装供 discovery host）+ 模拟 0.4.0 的 agent/created：
 // cwd 下存在可导入会话 → systemPrompt.context 注册提示 + hints.json 记忆；
 // 同一 cwd 只提示一次；无历史 / 无 cwd / env 关闭时不提示。
 
@@ -28,14 +28,14 @@ function makeCtx() {
   return { ctx: host.ctx, registryDir, sessions: host.persistence.sessions, listeners: host.listeners }
 }
 
-// 触发一次 agent/session-start（模拟 Scoped<Agent> payload）；handler 是 async（内部
+// 触发一次 agent/created（0.4.0 的会话生命周期入口，payload.agent 同旧事件）；handler 是 async（内部
 // await loadHints / discoverSessions），必须 await 完成后再断言。
 async function fireSessionStart(env, cwd, contextSpy) {
   const agent = {
     session: { header: { cwd } },
     ctx: { systemPrompt: { context: contextSpy } },
   }
-  for (const h of env.listeners.get('agent/session-start') || []) await h({ agent })
+  for (const h of env.listeners.get('agent/created') || []) await h({ agent })
 }
 
 // 造一个 codex rollout 历史：cwd/.codex 布局——用 path=cwd 扫描时 buildTargets
@@ -129,7 +129,7 @@ test('迁移提示：会话在发现期间结束 → 不告警、不记记忆', 
   const warn = console.warn
   console.warn = (...args) => warnings.push(args.join(' '))
   try {
-    const runs = (env.listeners.get('agent/session-start') || []).map((h) => h({ agent }))
+    const runs = (env.listeners.get('agent/created') || []).map((h) => h({ agent }))
     ended = true // handler 已同步跑到第一个 await：此后 agent 失活
     await Promise.all(runs)
   } finally {

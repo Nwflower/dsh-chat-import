@@ -1,6 +1,6 @@
 // test/context-bridge.test.mjs — REQ-28 memory / CLAUDE.md / skills 上下文桥接
 //
-// env DSH_IMPORT_CONTEXT_BRIDGE=1 开启 + 模拟 agent/session-start：断言 memory 与
+// env DSH_IMPORT_CONTEXT_BRIDGE=1 开启 + 模拟 0.4.0 的 agent/created：断言 memory 与
 // CLAUDE.md 注册为 PromptContext（同步 text provider 返回内容）、Claude skills 注册
 // 为 skills provider；默认关闭 / 无 cwd 时不注册。
 
@@ -17,7 +17,7 @@ async function fireSessionStart(env, cwd, sp, skills) {
     session: { header: { cwd } },
     ctx: { systemPrompt: sp, skills },
   }
-  for (const h of env.listeners.get('agent/session-start') || []) await h({ agent })
+  for (const h of env.listeners.get('agent/created') || []) await h({ agent })
 }
 
 // 造一个带 memory / skills / CLAUDE.md 的 Claude 家目录与项目根

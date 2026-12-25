@@ -82,7 +82,7 @@
 
 ## Install
 
-> Requires dsh 0.1.5-rc.1 or newer. Verified on the 0.1.x line and on the 0.2.x line; dsh-tools must satisfy `>=0.1.0-rc.6 <0.3.0`.
+> Requires dsh `>=0.1.5-rc.1 <0.5.0`. Verified on the 0.1.x–0.3.x lines and on 0.4.0-alpha.1; `engines.dsh` declares this range.
 > By default, imports use the host's native session format, including when the DSH session store is empty.
 
 1. Install from a terminal
