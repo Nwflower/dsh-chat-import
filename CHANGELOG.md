@@ -2,21 +2,23 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
-## [Unreleased]
+## [0.27.0] - 2026-12-25
 
-[中文](#cn-unreleased) | [English](#en-unreleased)
+[中文](#cn-0.27.0) | [English](#en-0.27.0)
 
-<h3 id="cn-unreleased">问题修复</h3>
+<h3 id="cn-0.27.0">问题修复</h3>
 
 - **兼容 DSH 0.4.0-alpha.1**：插件此前被 `@deepseek-ai/dsh-tools <0.3.0` 的 peer 上限判为 `incompatible-version`。现在由 `engines.dsh: >=0.1.5-rc.1 <0.5.0` 统一决定版本门，并放宽 `dsh-tools` peer 上限；已在运行中的 0.4.0-alpha.1 上完成加载，并用合成会话验证了导入、去重与增量续写。
 - **适配 0.4.0 的会话创建与续写接口**：带 seed 的 `agents.create` 改为 `sessionData.create(id, meta, { seed })` 后交给 `agents.createFromData`（空库原生格式按 4 兜底）；服务级 `append` 移除后，增量续写改走活 Session 的 `Session.append` + flush，冷会话走 `sessionPersistence.open(id, 'write')` 的 SessionHandle。旧宿主的两代接口都保留并继续回退。
 - **适配 0.4.0 的工作区 v3、投影缓存与生命周期事件**：工作区主目录改读 `environments.mainDirectory(defaultEnvironmentId)`（归组、清理、忽略监听、`workspace.json` 扫描一致）；标题提示改读 `ctx.sessionProjections.getProjectionsFromCache`；会话启动监听改在 `agent/created` 上触发并兼容旧的 `agent/session-start`。
 
-<h3 id="en-unreleased">Bug Fixes</h3>
+<h3 id="en-0.27.0">Bug Fixes</h3>
 
 - **Compatible with DSH 0.4.0-alpha.1**: the plugin was refused as `incompatible-version` by its `@deepseek-ai/dsh-tools <0.3.0` peer cap. `engines.dsh: >=0.1.5-rc.1 <0.5.0` now decides compatibility, with the dsh-tools peer cap widened to match. The plugin was loaded on the running 0.4.0-alpha.1 host and a synthetic transcript verified import, de-duplication and incremental append.
 - **Adapted session creation and append to the 0.4.0 APIs**: seeded `agents.create` is replaced by `sessionData.create(id, meta, { seed })` followed by `agents.createFromData` (empty-store native format falls back to 4); after the service-level `append` was removed, incremental writes use `Session.append` + flush on a live Session or a `sessionPersistence.open(id, 'write')` SessionHandle for cold sessions. Both host generations stay supported with their existing fallbacks.
 - **Adapted workspace v3, projection cache and lifecycle events for 0.4.0**: workspace directories are read from `environments.mainDirectory(defaultEnvironmentId)` across grouping, cleanup, ignore watching and `workspace.json` scanning; title hints read `ctx.sessionProjections.getProjectionsFromCache`; session-start handlers listen on `agent/created` and remain compatible with the old `agent/session-start`.
+
+**Full Changelog**: [v0.26.10...v0.27.0](https://github.com/Nwflower/dsh-chat-import/compare/v0.26.10...v0.27.0)
 
 ## [0.26.10] - 2026-12-09
 
