@@ -1,0 +1,567 @@
+// test/officeace.test.mjs — OfficeAce（OfficeClaw）导入源：转换器 / 读取层 / 发现层 / 工具层
+//
+// 夹具按本机 OfficeAce 45.1.0 的真实存储形状合成（conversation-events 事件数组 +
+// storage.sqlite 的 oc_kv_hash 线程行），全部文本为编造内容，不含任何真实转录。
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { convertOfficeaceJson } from '../lib/convert/officeace.mjs'
+import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
+import { validateSessionEvents } from '../lib/convert/validate.mjs'
+import {
+  officeaceRoots, officeaceThreadDirOf, officeaceIsSessionDir, readOfficeaceThreadSummaries,
+  previewOfficeaceFile,
+} from '../lib/sources/officeace.mjs'
+import { officeaceSource } from '../lib/discovery/officeace.mjs'
+import { discoverSessions, clearScanCache } from '../lib/discovery.mjs'
+import { apply } from '../lib/index.mjs'
+import { hostAbs } from './_support/host-path.mjs'
+import { makeCtx, chatDef } from './_support/fake-host.mjs'
+import { memoryHost, withDirs } from './_support/discovery-host.mjs'
+import { freshDshHome, writeSqliteFixture } from './_support/tmp-db.mjs'
+
+const THREAD = 'thread_testthread0001'
+const DIRHASH = 'a'.repeat(64)
+const CWD = hostAbs('C:/apps/OfficeAce/workspace/demo')
+const T0 = 1795613074199
+
+function ev(seq, kind, payload, extra = {}) {
+  return {
+    type: 'conversation.event', protocolVersion: 1, threadId: THREAD,
+    turnId: extra.turnId || 'turn-1', seq, eventId: THREAD + ':' + seq,
+    timestamp: T0 + seq, kind, payload,
+  }
+}
+
+function thinking(seq, text, extra = {}) {
+  return ev(seq, 'agent.message', {
+    type: 'system_info', agentId: 'office', invocationId: extra.invocationId || 'inv-1',
+    timestamp: T0 + seq, content: JSON.stringify({ type: 'thinking', agentId: 'office', mergeStrategy: 'append', text }),
+  }, extra)
+}
+
+function textDelta(seq, text, extra = {}) {
+  return ev(seq, 'agent.message', {
+    type: 'text', agentId: 'office', invocationId: extra.invocationId || 'inv-1',
+    origin: 'stream', timestamp: T0 + seq, content: text,
+  }, extra)
+}
+
+function toolUse(seq, callId, name, input, extra = {}) {
+  return ev(seq, 'agent.message', {
+    type: 'tool_use', agentId: 'office', invocationId: extra.invocationId || 'inv-1',
+    timestamp: T0 + seq, toolCallId: callId, toolName: name, toolInput: input,
+  }, extra)
+}
+
+function toolResult(seq, callId, name, content, extra = {}) {
+  return ev(seq, 'agent.message', {
+    type: 'tool_result', agentId: 'office', invocationId: extra.invocationId || 'inv-1',
+    timestamp: T0 + seq, toolCallId: callId, toolName: name, content,
+  }, extra)
+}
+
+function done(seq, extra = {}) {
+  return ev(seq, 'agent.message', {
+    type: 'done', agentId: 'office', invocationId: extra.invocationId || 'inv-1',
+    sessionId: 'agent-session-1', isFinal: true, timestamp: T0 + seq,
+    metadata: { model: 'deepseek-test', provider: 'jiuwen', usage: { inputTokens: 1000, outputTokens: 40, totalTokens: 1040 } },
+  }, extra)
+}
+
+// 一次真实形状的回合：提问 → 思考增量 ×2 → 文本增量 ×2 → 并行两次调用 → 两条结果 → 收尾文本。
+function fullTurnEvents(start = 1) {
+  return [
+    ev(start, 'turn.started', {
+      invocationId: 'inv-1', userMessageId: 'msg-1', content: '把测试目录列一下',
+      clientRequestId: 'req-1',
+    }),
+    ev(start + 1, 'agent.message', {
+      type: 'session_init', agentId: 'office', invocationId: 'inv-1',
+      sessionId: 'agent-session-1', timestamp: T0 + start + 1,
+    }),
+    thinking(start + 2, '先看'),
+    thinking(start + 3, '看目录结构'),
+    textDelta(start + 4, '我来'),
+    textDelta(start + 5, '列目录。'),
+    toolUse(start + 6, 'call_a', 'bash', { command: 'ls', description: '列出目录' }),
+    toolUse(start + 7, 'call_b', 'bash', { command: 'pwd', description: '当前目录' }),
+    toolResult(start + 8, 'call_a', 'bash', 'a.txt\nb.txt'),
+    toolResult(start + 9, 'call_b', 'bash', '/tmp/demo'),
+    textDelta(start + 10, '目录里有 a.txt 与 b.txt。'),
+    done(start + 11),
+    ev(start + 12, 'turn.finished', { status: 'completed' }),
+  ]
+}
+
+const events = (list) => JSON.stringify(list)
+
+// ── 转换器单测 ─────────────────────────────────────────────────────────────
+
+test('convertOfficeaceJson: 增量文本/思考拼接、并行工具同 step 闭合、usage 落 assistant', () => {
+  const out = convertOfficeaceJson(events(fullTurnEvents()), { officeaceId: THREAD })
+  assert.ok(out.meta)
+  assert.equal(out.meta.id, 'import-' + THREAD)
+  assert.equal(out.meta.sourceId, THREAD)
+  assert.equal(out.meta.createdAt, T0 + 1)
+  assert.equal(out.turns.length, 1)
+  const turn = out.turns[0]
+  assert.equal(turn.prompt, '把测试目录列一下')
+
+  // 第一步承载：reasoning(拼接) + text(拼接) + 两个并行 tool-call；结果闭合在同 step
+  const step1 = turn.steps[0]
+  assert.deepEqual(step1.content.map((b) => b.type), ['reasoning', 'text', 'tool-call', 'tool-call'])
+  assert.equal(step1.content[0].text, '先看看目录结构')
+  assert.equal(step1.content[1].text, '我来列目录。')
+  assert.deepEqual(step1.toolCalls.map((c) => c.id), ['call_a', 'call_b'])
+  assert.equal(step1.toolCalls[0].arguments, '{"command":"ls","description":"列出目录"}')
+  assert.deepEqual(step1.toolResults.map((r) => r.toolCallId), ['call_a', 'call_b'])
+  assert.equal(step1.toolResults[0].content[0].text, 'a.txt\nb.txt')
+
+  // 工具批次闭合后，后续文本另起一步
+  const step2 = turn.steps[1]
+  assert.equal(step2.toolCalls.length, 0)
+  assert.equal(step2.content[0].text, '目录里有 a.txt 与 b.txt。')
+  // done 的 usage 挂在最后一个已产出的 step
+  assert.deepEqual(step2.usage, { inputTokens: 1000, outputTokens: 40 })
+
+  assert.equal(out.orphanResults, 0)
+  assert.equal(out.duplicateToolResults, 0)
+  assert.equal(out.unknownKinds, 0)
+  assert.equal(out.unknownTypes, 0)
+  assert.equal(out.unknownInnerTypes, 0)
+  assert.equal(out.thinkingChunks, 2)
+  assert.equal(out.records, 13)
+  assert.equal(out.skipped, 0)
+
+  // 事件日志通过合成校验（seq 连续、工具生命周期闭合、head 就位）
+  assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
+  const byType = {}
+  for (const e of out.events) byType[e.type] = (byType[e.type] || 0) + 1
+  assert.equal(byType['tool/call'], 2)
+  assert.equal(byType['tool/result'], 2)
+  assert.equal(byType['session/title'], undefined, '无显式标题时不钉 session/title')
+})
+
+test('convertOfficeaceJson: args 元数据覆盖（SQLite 线程行）——标题钉住、cwd/时间/模型生效', () => {
+  const out = convertOfficeaceJson(events(fullTurnEvents()), {
+    officeaceId: THREAD, title: '数据库里的标题', cwd: CWD, createdAt: 1795600000000, model: 'model-from-db',
+  })
+  assert.equal(out.title, '数据库里的标题')
+  assert.equal(out.meta.cwd, CWD)
+  assert.equal(out.meta.createdAt, 1795600000000)
+  const titles = out.events.filter((e) => e.type === 'session/title')
+  assert.equal(titles.length, 1)
+  assert.equal(titles[0].data.title, '数据库里的标题')
+  // 会话级模型来自 args（provider 恒 officeace）
+  const first = out.events.find((e) => e.type === 'assistant/message')
+  assert.equal(first.data.message.source.model, 'model-from-db')
+})
+
+test('convertOfficeaceJson: 无 args.title 时标题回退首条提问', () => {
+  const out = convertOfficeaceJson(events(fullTurnEvents()), { officeaceId: THREAD })
+  assert.equal(out.title, '把测试目录列一下')
+})
+
+test('convertOfficeaceJson: 多分片按 seq 归并（乱序输入得到同一会话）', () => {
+  const all = fullTurnEvents()
+  const first = all.slice(0, 7)
+  const rest = all.slice(7)
+  const outA = convertOfficeaceJson(events(all), { officeaceId: THREAD })
+  const outB = convertOfficeaceJson(events([...rest, ...first]), { officeaceId: THREAD })
+  assert.equal(outB.turns.length, 1)
+  assert.deepEqual(outB.turns[0].steps[0].toolCalls.map((c) => c.id), ['call_a', 'call_b'])
+  assert.deepEqual(
+    outB.events.map((e) => [e.type, e.seq]),
+    outA.events.map((e) => [e.type, e.seq]),
+    '乱序分片与整份输入产出一致',
+  )
+})
+
+test('convertOfficeaceJson: 孤儿结果 / 重复结果 / 重复调用 / 缺 id 调用分别计数', () => {
+  const list = [
+    ev(1, 'turn.started', { invocationId: 'inv-1', userMessageId: 'msg-1', content: '问题' }),
+    toolUse(2, 'call_x', 'bash', { command: 'ls' }),
+    toolResult(3, 'call_x', 'bash', 'ok'),
+    toolResult(4, 'call_x', 'bash', 'again'), // 重复结果 → 丢弃计数
+    toolResult(5, 'call_ghost', 'bash', 'orphan'), // 孤儿结果 → 丢弃计数
+    toolUse(6, 'call_x', 'bash', { command: 'ls' }), // 同 id 重复调用 → 丢弃计数
+    toolUse(7, '', 'bash', { command: 'ls' }), // 无 id 调用 → 无法配对，丢弃计数
+    done(8),
+    ev(9, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  assert.equal(out.orphanResults, 1, '孤儿结果计数')
+  assert.equal(out.duplicateToolResults, 1, '重复结果计数')
+  assert.equal(out.duplicateCalls, 1)
+  assert.equal(out.skipped, 1, '无 id 的调用计入 skipped')
+  const calls = out.turns[0].steps.flatMap((s) => s.toolCalls)
+  assert.deepEqual(calls.map((c) => c.id), ['call_x'])
+  const results = out.turns[0].steps.flatMap((s) => s.toolResults)
+  assert.deepEqual(results.map((r) => r.toolCallId), ['call_x'])
+})
+
+test('convertOfficeaceJson: 缺结果的调用由合成补空结果（宿主不变量）', () => {
+  const list = [
+    ev(1, 'turn.started', { invocationId: 'inv-1', userMessageId: 'msg-1', content: '问题' }),
+    toolUse(2, 'call_missing', 'bash', { command: 'ls' }),
+    done(3),
+    ev(4, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  assert.equal(out.turns[0].steps[0].toolResults.length, 0)
+  const toolResults = out.events.filter((e) => e.type === 'tool/result')
+  assert.equal(toolResults.length, 1, '合成的空结果仍在事件日志里（每个调用恰好一条结果）')
+  assert.deepEqual(toolResults[0].data.message.content[0].content, [])
+  assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
+})
+
+test('convertOfficeaceJson: 无 turn.started 的前缀内容补空轮保留并计数', () => {
+  const list = [
+    textDelta(1, '半截日志的开头'),
+    ...fullTurnEvents(2),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  assert.equal(out.missingTurnStart, 1)
+  assert.equal(out.turns.length, 2)
+  assert.equal(out.turns[0].prompt, '')
+  const firstText = out.turns[0].steps.flatMap((s) => s.content).find((b) => b.type === 'text')
+  assert.equal(firstText.text, '半截日志的开头')
+})
+
+test('convertOfficeaceJson: 未知 kind / payload.type / 内层 system_info 类型只计数不致命', () => {
+  const list = [
+    ev(1, 'turn.started', { invocationId: 'inv-1', userMessageId: 'msg-1', content: '问题' }),
+    ev(2, 'agent.message', { type: 'text', agentId: 'office', content: '正文' }),
+    ev(3, 'agent.message', { type: 'brand_new_type', agentId: 'office' }),
+    ev(4, 'agent.message', { type: 'system_info', agentId: 'office', content: JSON.stringify({ type: 'future_event', x: 1 }) }),
+    ev(5, 'brand.new.kind', { anything: true }),
+    ev(6, 'agent.message', { type: 'system_info', agentId: 'office', content: 'not-json' }),
+    done(7),
+    ev(8, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  assert.equal(out.unknownTypes, 1)
+  assert.equal(out.unknownKinds, 1)
+  assert.equal(out.unknownInnerTypes, 2) // future_event + 非 JSON 的内层
+  assert.equal(out.turns[0].steps[0].content[0].text, '正文', '已知内容照常导出')
+})
+
+test('convertOfficeaceJson: 坏输入隔离（非 JSON / 顶层对象 / 空事件）→ skipResult', () => {
+  for (const raw of ['', 'not json at all', JSON.stringify({ type: 'conversation.event' })]) {
+    const out = convertOfficeaceJson(raw, {})
+    assert.equal(out.meta, null)
+    assert.ok(out.skipReason)
+    assert.equal(out.skipped, 1)
+  }
+  const empty = convertOfficeaceJson('[]', {})
+  assert.equal(empty.meta, null)
+  assert.match(empty.skipReason, /no OfficeAce conversation content/)
+  const onlyTelemetry = convertOfficeaceJson(events([
+    ev(1, 'agent.message', { type: 'system_info', content: JSON.stringify({ type: 'invocation_created', invocationId: 'i' }) }),
+  ]), {})
+  assert.equal(onlyTelemetry.meta, null)
+})
+
+test('convertOfficeaceJson: 疑似 secret 按事件位置上报（不携带内容）', () => {
+  const list = [
+    ev(1, 'turn.started', { invocationId: 'inv-1', userMessageId: 'msg-1', content: '带 token 的提问 token=abcdefghijklmnop' }),
+    done(2),
+    ev(3, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  assert.equal(out.secrets.length, 1)
+  assert.deepEqual(out.secrets[0], { line: 1, kind: 'token' })
+})
+
+test('convertOfficeaceJson: JSONL 形态的兜底解析（未来换行式落盘）', () => {
+  const lines = fullTurnEvents().map((e) => JSON.stringify(e)).join('\n')
+  const out = convertOfficeaceJson(lines, { officeaceId: THREAD })
+  assert.equal(out.turns.length, 1)
+  assert.equal(out.turns[0].steps[0].toolCalls.length, 2)
+})
+
+// ── 读取层（SQLite 元数据 + 路径形态）───────────────────────────────────────
+
+test('readOfficeaceThreadSummaries: 合成 oc_kv_hash 库 → 线程摘要；非该库 → null', () => {
+  const dbPath = join(freshDshHome('oa-db-'), 'storage.sqlite')
+  writeSqliteFixture(dbPath, {
+    create: ['CREATE TABLE oc_kv_hash (key TEXT, field TEXT, value TEXT)'],
+    rows: {
+      oc_kv_hash: [
+        { key: 'office-claw:thread:' + THREAD, field: 'id', value: THREAD },
+        { key: 'office-claw:thread:' + THREAD, field: 'title', value: '线程标题' },
+        { key: 'office-claw:thread:' + THREAD, field: 'projectPath', value: CWD },
+        { key: 'office-claw:thread:' + THREAD, field: 'createdAt', value: String(T0) },
+        { key: 'office-claw:thread:' + THREAD, field: 'lastActiveAt', value: String(T0 + 9000) },
+        { key: 'office-claw:thread:' + THREAD, field: 'preferredModel', value: 'deepseek-test' },
+        // activity 行与 default 线程不是会话，不进摘要
+        { key: 'office-claw:thread:' + THREAD + ':activity', field: 'office:messageCount', value: '1' },
+        { key: 'office-claw:thread:default', field: 'id', value: 'default' },
+      ],
+    },
+  })
+  const summaries = readOfficeaceThreadSummaries(dbPath)
+  assert.equal(summaries.length, 1)
+  assert.deepEqual(summaries[0], {
+    id: THREAD, title: '线程标题', directory: CWD, createdAt: T0, lastActiveAt: T0 + 9000, model: 'deepseek-test',
+  })
+  // 非该来源的库（无 oc_kv_hash 表）与不存在的文件 → null
+  const otherDb = join(process.env.DSH_HOME, 'other.sqlite')
+  writeSqliteFixture(otherDb, { create: ['CREATE TABLE unrelated (id TEXT)'] })
+  assert.equal(readOfficeaceThreadSummaries(otherDb), null)
+  assert.equal(readOfficeaceThreadSummaries(join(process.env.DSH_HOME, 'missing.sqlite')), null)
+})
+
+test('officeaceThreadDirOf / officeaceIsSessionDir: 分片文件归一到线程目录', async () => {
+  assert.equal(officeaceThreadDirOf('root/conversation-events/' + DIRHASH + '/1-132.json'),
+    'root/conversation-events/' + DIRHASH)
+  assert.equal(officeaceThreadDirOf('root/conversation-events/' + DIRHASH + '/thread.json'),
+    'root/conversation-events/' + DIRHASH)
+  assert.equal(officeaceThreadDirOf('root/conversation-events/' + DIRHASH),
+    'root/conversation-events/' + DIRHASH)
+  const fake = { stat: async (p) => (p.endsWith('thread.json') ? { type: 'file' } : null) }
+  assert.equal(await officeaceIsSessionDir(fake, 'a/b/' + DIRHASH), true)
+  assert.equal(await officeaceIsSessionDir({ stat: async () => null }, 'a/b/c'), false)
+})
+
+test('officeaceRoots: 默认 ~/.office-claw/runtime/data；OFFICE_CLAW_DATA_DIR 绝对路径覆盖', () => {
+  const home = hostAbs('C:/Users/tester')
+  assert.deepEqual(officeaceRoots(home, {}), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
+  const envOverride = hostAbs('D:/office-data')
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: envOverride }),
+    [join(envOverride, 'runtime', 'data', 'conversation-events')])
+  // 相对路径 / 空白串忽略（不产出指向工作目录的假根）
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: '  ' }), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: 'relative/path' }), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
+})
+
+// ── 发现层 ─────────────────────────────────────────────────────────────────
+
+function discoveryFixture({ dbSessions = null } = {}) {
+  const root = join(hostAbs('C:/Users/tester'), '.office-claw', 'runtime', 'data', 'conversation-events')
+  const dir = join(root, DIRHASH)
+  const eventsText = events(fullTurnEvents())
+  const files = new Map([
+    [join(dir, 'thread.json'), { type: 'file', text: JSON.stringify({ threadId: THREAD, epoch: 0, headV: 1, updatedAt: T0 + 50000, lastTurnStartedAt: T0 }), mtimeMs: T0 + 50000 }],
+    [join(dir, '1-13.json'), { type: 'file', text: eventsText, mtimeMs: T0 + 40000 }],
+  ])
+  const host = memoryHost(withDirs(root, files))
+  if (dbSessions) host.dbSessions = dbSessions
+  return { root, dir, host }
+}
+
+test('发现层：线程目录 → 条目（元数据来自 readSessions 摘要）', async () => {
+  const { root, host } = discoveryFixture({
+    dbSessions: (kind) => (kind === 'officeace'
+      ? [{ id: THREAD, title: '面板标题', directory: CWD, createdAt: T0 - 1000, lastActiveAt: T0 + 9000 }]
+      : null),
+  })
+  const { sessions } = await discoverSessions({ path: root, format: 'officeace', host, imports: {}, cache: new Map() })
+  assert.equal(sessions.length, 1)
+  const s = sessions[0]
+  assert.equal(s.format, 'officeace')
+  assert.equal(s.sessionId, THREAD)
+  assert.equal(s.title, '面板标题')
+  assert.equal(s.cwd, CWD)
+  assert.equal(s.project, 'demo')
+  assert.equal(s.createdAt, T0 - 1000)
+  assert.equal(s.lastActiveAt, T0 + 9000)
+})
+
+test('发现层：无 SQLite 摘要时标题回退首条提问、时间取首事件', async () => {
+  const { root, host } = discoveryFixture()
+  const { sessions } = await discoverSessions({ path: root, format: 'officeace', host, imports: {}, cache: new Map() })
+  assert.equal(sessions.length, 1)
+  const s = sessions[0]
+  assert.equal(s.title, '把测试目录列一下')
+  assert.equal(s.project, null)
+  assert.equal(s.createdAt, T0 + 1)
+})
+
+test('发现层：readSessions 抛错 → 该目标记 warning 且降级列出会话（不吞成空）', async () => {
+  const { root, host } = discoveryFixture({
+    dbSessions: () => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }) },
+  })
+  const { sessions, warnings } = await discoverSessions({ path: root, format: 'officeace', host, imports: {}, cache: new Map() })
+  assert.equal(sessions.length, 1, '库打不开不吞会话')
+  assert.equal(sessions[0].title, '把测试目录列一下')
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0].error, /database is locked/)
+})
+
+test('发现层：目标自拒（非 OfficeAce 路径 / 空目录 / 无关文件）', async () => {
+  const fake = { stat: async () => null, readDir: async () => null, readText: async () => null, readHead: async () => null }
+  assert.deepEqual(await officeaceSource.scan(fake, hostAbs('C:/Users/u/.claude/projects'), { bm: null, emit: null }), [])
+  const emptyRoot = join(hostAbs('C:/Users/tester'), 'empty-events')
+  const host = memoryHost(new Map([[emptyRoot, { type: 'dir' }]]))
+  assert.deepEqual(await officeaceSource.scan(host, emptyRoot, { bm: null, emit: null }), [])
+})
+
+test('发现层：matchFile 认事件分片与 thread.json，不认无关 json', () => {
+  const lower = (hostAbs('C:/data/conversation-events') + '/' + DIRHASH + '/1-132.json').toLowerCase()
+  assert.equal(officeaceSource.matchFile(lower, '1-132.json'), true)
+  const t = (hostAbs('C:/data/conversation-events') + '/' + DIRHASH + '/thread.json').toLowerCase()
+  assert.equal(officeaceSource.matchFile(t, 'thread.json'), true)
+  assert.equal(officeaceSource.matchFile('c:/x/other/1-132.json', '1-132.json'), false)
+})
+
+// ── 工具层集成（假宿主 + 真实临时目录）─────────────────────────────────────
+
+function writeThreadRoot() {
+  const root = join(process.env.DSH_HOME, 'oa-data')
+  const dir = join(root, 'conversation-events', DIRHASH)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, epoch: 0, headV: 1, updatedAt: T0 + 50000 }), 'utf-8')
+  const all = fullTurnEvents()
+  // 两个分片：同一次导入要归并（模拟 coalesce 后的分段）
+  writeFileSync(join(dir, '1-7.json'), events(all.slice(0, 7)), 'utf-8')
+  writeFileSync(join(dir, '8-13.json'), events(all.slice(7)), 'utf-8')
+  const dbPath = join(root, 'storage.sqlite')
+  writeSqliteFixture(dbPath, {
+    create: ['CREATE TABLE oc_kv_hash (key TEXT, field TEXT, value TEXT)'],
+    rows: {
+      oc_kv_hash: [
+        { key: 'office-claw:thread:' + THREAD, field: 'id', value: THREAD },
+        { key: 'office-claw:thread:' + THREAD, field: 'title', value: '集成标题' },
+        { key: 'office-claw:thread:' + THREAD, field: 'projectPath', value: CWD },
+        { key: 'office-claw:thread:' + THREAD, field: 'createdAt', value: String(T0) },
+        { key: 'office-claw:thread:' + THREAD, field: 'lastActiveAt', value: String(T0 + 9000) },
+        { key: 'office-claw:thread:' + THREAD, field: 'preferredModel', value: 'deepseek-test' },
+      ],
+    },
+  })
+  return { root, dir, dbPath }
+}
+
+test('import_chat officeace：目录线程导入（标题/cwd 来自 SQLite）+ 幂等重导', async () => {
+  const { dir } = writeThreadRoot()
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const result = await tool.execute({ path: dir })
+  assert.equal(result.status, 'imported')
+  assert.equal(result.turns, 1)
+  assert.equal(result.toolCalls, 2)
+  assert.equal(result.alreadyImported, false)
+  assert.equal(result.skipped, 0)
+
+  // 落盘会话：id 派生自 threadId，事件里钉了 SQLite 的线程标题与 cwd
+  const stored = persistence.sessions.get(result.sessionId)
+  assert.ok(stored, '会话已落假宿主')
+  assert.equal(result.sessionId, 'import-' + THREAD)
+  assert.equal(stored.meta.cwd, CWD)
+  const titled = stored.events.find((e) => e.type === 'session/title')
+  assert.ok(titled, 'session/title 已钉（标题来自 storage.sqlite 线程行）')
+
+  // 重导：源未变 → already-imported 短路径
+  const again = await tool.execute({ path: dir })
+  assert.equal(again.alreadyImported, true)
+  assert.equal(again.status, 'already-imported')
+})
+
+test('import_chat officeace：数据根目录批量（递归收集线程目录）', async () => {
+  const { root } = writeThreadRoot()
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const out = await tool.execute({ path: root })
+  assert.equal(out.mode, 'batch')
+  assert.equal(out.total, 1)
+  assert.equal(out.imported, 1)
+})
+
+test('预览 officeace：零副作用带出回合与工具计数', async () => {
+  const { dir } = writeThreadRoot()
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const preview = await previewOfficeaceFile(ctx, await ctx.fs.resolve(dir), {})
+  assert.equal(preview.turns, 1, '预览字段：' + JSON.stringify(Object.keys(preview)))
+  assert.equal(preview.toolCalls, 2)
+  assert.equal(preview.messages >= 5, true, '消息计数含提问/回复/工具结果：' + preview.messages)
+  assert.equal(persistence.sessions.size, 0, '预览不建会话')
+})
+
+test('officeace 单分片文件直传：解析该线程（导入编排归一到目录）', async () => {
+  const { dir } = writeThreadRoot()
+  const shard = join(dir, '1-7.json')
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const result = await tool.execute({ path: shard })
+  // 只给分片 1-7 时线程仍然成会话（提问 + 工具批次）；结果按目录幂等
+  assert.ok(['imported', 'already-imported'].includes(result.status), result.status)
+})
+
+test('local-jsonl 兜底：officeace 路径按 path-hint 命中；parseFormat 可强制', () => {
+  const raw = events(fullTurnEvents())
+  const hinted = convertLocalJsonl(raw, { sourcePath: 'C:/data/conversation-events/' + DIRHASH + '/1-132.json' })
+  assert.equal(hinted.detectedFormat, 'officeace')
+  assert.equal(hinted.detectedBy, 'path-hint')
+  const forced = convertLocalJsonl(raw, { sourcePath: 'C:/downloads/random.json', format: 'officeace' })
+  assert.equal(forced.detectedFormat, 'officeace')
+  assert.equal(forced.detectedBy, 'override')
+})
+
+// ── 描述符接线 ─────────────────────────────────────────────────────────────
+
+test('officeaceSource：描述符字段齐全（format / roots / scan / sessionsFromHost / matchFile）', () => {
+  assert.equal(officeaceSource.format, 'officeace')
+  assert.equal(officeaceSource.sessionsFromHost, true)
+  assert.equal(typeof officeaceSource.roots, 'function')
+  assert.equal(typeof officeaceSource.scan, 'function')
+  assert.equal(typeof officeaceSource.matchFile, 'function')
+})
+
+test('import_chat officeace：未知事件 / 孤儿结果计数抵达工具结果（失败大声）', async () => {
+  const root = join(process.env.DSH_HOME, 'oa-diag')
+  const dir = join(root, 'conversation-events', 'd'.repeat(64))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, headV: 1, epoch: 0 }), 'utf-8')
+  writeFileSync(join(dir, '1-7.json'), events([
+    ev(1, 'turn.started', { invocationId: 'inv-1', userMessageId: 'msg-1', content: '诊断测试' }),
+    ev(2, 'future.kind', { x: 1 }),
+    ev(3, 'agent.message', { type: 'future_type', agentId: 'office' }),
+    toolResult(4, 'call_orphan', 'bash', '孤儿输出'),
+    textDelta(5, '正文照常导出'),
+    done(6),
+    ev(7, 'turn.finished', { status: 'completed' }),
+  ]), 'utf-8')
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const out = await tool.execute({ path: dir })
+  assert.equal(out.status, 'imported')
+  assert.equal(out.unknownEvents, 2, '未知 kind + 未知 payload.type 上报')
+  assert.equal(out.orphanResults, 1, '孤儿 tool_result 上报')
+})
+
+test('损坏的 officeace 目录不影响批量其它会话（坏会话隔离）', async () => {
+  const root = join(process.env.DSH_HOME, 'oa-mixed')
+  const goodDir = join(root, 'conversation-events', 'b'.repeat(64))
+  const badDir = join(root, 'conversation-events', 'c'.repeat(64))
+  mkdirSync(goodDir, { recursive: true })
+  mkdirSync(badDir, { recursive: true })
+  writeFileSync(join(goodDir, 'thread.json'), JSON.stringify({ threadId: THREAD, headV: 1, epoch: 0 }), 'utf-8')
+  writeFileSync(join(goodDir, '1-13.json'), events(fullTurnEvents()), 'utf-8')
+  writeFileSync(join(badDir, 'thread.json'), JSON.stringify({ threadId: 'thread_broken', headV: 1, epoch: 0 }), 'utf-8')
+  writeFileSync(join(badDir, '1-2.json'), events([
+    ev(1, 'agent.message', { type: 'system_info', content: JSON.stringify({ type: 'invocation_created', invocationId: 'i' }) }),
+  ]), 'utf-8')
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const out = await tool.execute({ path: root })
+  assert.equal(out.total, 2)
+  assert.equal(out.imported, 1)
+  assert.equal(out.skipped, 1)
+  const skipped = out.results.find((r) => r.status === 'skipped')
+  assert.ok(skipped.skipReason || skipped.reason, '坏会话点名跳过原因：' + JSON.stringify(skipped))
+  assert.match(String(skipped.skipReason || skipped.reason), /no OfficeAce conversation content/)
+})
+
+beforeEach(() => {
+  process.env.DSH_HOME = freshDshHome('dsh-home-')
+  clearScanCache()
+})

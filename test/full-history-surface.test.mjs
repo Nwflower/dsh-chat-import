@@ -55,6 +55,7 @@ const KNOWN_GAPS = {
   trae: '源侧没有压缩概念（ItemTable/JSON 里没有 compaction 记录）→ 开关无意义',
   cherrystudio: '源侧没有压缩记录（Claude 同构 JSONL 里无 isCompactSummary / summary 行）→ 开关无意义',
   today: '源侧没有压缩概念（IndexedDB 缓存里没有 compaction 边界记录）→ 开关无意义',
+  officeace: '源侧事件日志没有压缩边界（conversation.event 无 compaction 记录）→ 开关无意义',
 }
 
 function registeredTools() {
