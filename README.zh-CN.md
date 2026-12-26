@@ -112,6 +112,7 @@ dsh plugin --profile web add dsh-chat-import                    # npm 包
       <td align="center" width="50%"><img src="./docs/panel-light.png" alt="导入会话面板 —— 亮色" /></td>
       <td align="center" width="50%"><img src="./docs/panel-dark.png" alt="导入会话面板 —— 暗色" /></td>
     </tr>
+    <td align="center" width="20%"><a href="https://www.autoclaw.cn/"><img src="./assets/agents/autoclaw.svg" width="56" height="56" alt="AutoClaw" /><br /><b>AutoClaw</b></a></td>
   </table>
 
   > 截图界面用的是作者另一个主题插件 [DSH Claude Style](https://github.com/Nwflower/dsh-claude-style) 的 DeepSeek 配色。它在 DSH 里复刻了 Claude Code Desktop 的视觉与交互，提供 Claude、DeepSeek 两套配色；看惯了默认主题的话可以试试。截图里的工作区与会话都是示例数据。

@@ -109,6 +109,7 @@ dsh plugin --profile web add dsh-chat-import                    # paquete npm
       <td align="center" width="50%"><img src="./docs/panel-light.png" alt="Panel de importación — tema claro" /></td>
       <td align="center" width="50%"><img src="./docs/panel-dark.png" alt="Panel de importación — tema oscuro" /></td>
     </tr>
+    <td align="center" width="20%"><a href="https://www.autoclaw.cn/"><img src="./assets/agents/autoclaw.svg" width="56" height="56" alt="AutoClaw" /><br /><b>AutoClaw</b></a></td>
   </table>
 
   > Estas capturas también usan la paleta DeepSeek de [DSH Claude Style](https://github.com/Nwflower/dsh-claude-style), otro complemento de temas del mismo autor. Reproduce la apariencia y la experiencia de uso de Claude Code Desktop dentro de DSH e incluye dos paletas, una para Claude y otra para DeepSeek. Si el tema predeterminado no es de tu agrado, pruébalo. Los espacios de trabajo y las sesiones de las capturas son datos de ejemplo.
