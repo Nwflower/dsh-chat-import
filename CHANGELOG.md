@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">新增功能</h3>
+
+- **新增 Today（Today CN 桌面版）会话导入（`format: "today"`）**：Today 桌面版把聊天缓存在 `%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb`（Electron 应用自更新只替换 `versions/` 下的运行体，userData 不变）。复用豆包的 Chromium IndexedDB 读取器（LevelDB → Blink SSV → V8 结构化序列化三层解码），按消息形状识别 `canonicalMessages` 记录：一个 `conversationId` 一个会话，`segmentOrder` 排序，一条 user 消息开一轮、assistant 消息并入当前轮的新 step（正文 + 工具调用，按 `status` 合成空结果占位）。本机真实库实测 **79 个会话 / 992 条消息记录 → 309 轮 / 984 条 DSH 消息 / 82 个工具调用（3036 事件）**，79/79 会话通过事件校验。会话列表与标题在服务端（本地无标题字段）→ 展示标题用首条用户提问兜底；更早的历史分段未缓存（`hasMoreOlder`）计入 `olderUncachedSegments`，不伪造缺失轮次；工具参数/结果不缓存 → `missingToolInputs` / `missingToolOutputs` 计数上报（结果按 status 合成空占位闭合调用）；附件只是服务端文件引用 → 占位文本 + `droppedAttachments`。
+
+<h3 id="en-unreleased">New Features</h3>
+
+- **Today (Today CN Desktop) session import (`format: "today"`)**: Today Desktop caches chat in `%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb` (the app self-updates its runtime under `versions/` while userData stays put). It reuses Doubao's Chromium IndexedDB reader (LevelDB → Blink SSV → V8 structured serialization, three decode layers) and identifies `canonicalMessages` records by value shape: one `conversationId` per session, ordered by `segmentOrder`; a user message opens a turn and assistant messages become new steps in the current turn (text + tool calls, with empty result placeholders synthesized from `status`). On a real local store: **79 sessions / 992 message records → 309 turns / 984 DSH messages / 82 tool calls (3036 events)**, 79/79 sessions passing event validation. The session list and titles are server-side (no local title field), so the display title falls back to the first user prompt; older history pages not cached locally (`hasMoreOlder`) are reported as `olderUncachedSegments` and never fabricated; tool arguments/results are not cached (`missingToolInputs` / `missingToolOutputs`; results are synthesized empty placeholders closed by status); attachments are server-side file references only (text placeholder + `droppedAttachments`).
+
 ## [0.27.0] - 2026-12-25
 
 [中文](#cn-0.27.0) | [English](#en-0.27.0)
