@@ -128,7 +128,7 @@ export interface ImportChatOptions extends ImportOptions {
   compacted?: boolean
   /** 仅 chatgpt：'main'（默认）只重建主线程；'all' 枚举全部分支会话。 */
   branch?: 'main' | 'all'
-  /** 仅一库多会话来源（opencode / opencowork / mimocode / kilocode / teleagent / trae / trae-cn / doubao / today / zcode / goose / zed / crush / autoclaw）：只导入指定源会话 id（缺省导入全部）。 */
+  /** 仅一库多会话来源（opencode / opencowork / mimocode / kilocode / teleagent / trae / trae-cn / doubao / zcode / goose / zed / crush / qwen / today / autoclaw）：只导入指定源会话 id（缺省导入全部）。 */
   sessionIds?: string[]
   /** 仅压缩感知来源（autoclaw / claude / cline / codex / continue / copilot-cli / crush / grokbuild / joyclaw / kimi / mimocode / kilocode / opencode / pi / omp / qoder / teleagent / zcode / zed）：true 时导入全量历史并**不发**压缩检查点（模型看到全量）；默认 false 尊重压缩（日志保全量、模型只见摘要 + 压缩点之后）。omp 另受该开关影响：false 时按 reset_boundary（/clear）切掉清空点之前的内容。该开关进参数指纹，换值须重导。名单与 `import_chat` 的描述串同源（由 spec.fullHistory 派生）。 */
   /** 仅压缩感知来源（autoclaw / claude / cline / codex / continue / copilot-cli / crush / grokbuild / kimi / mimocode / kilocode / opencode / pi / omp / qoder / teleagent / zcode / zed）：true 时导入全量历史并**不发**压缩检查点（模型看到全量）；默认 false 尊重压缩（日志保全量、模型只见摘要 + 压缩点之后）。omp 另受该开关影响：false 时按 reset_boundary（/clear）切掉清空点之前的内容。该开关进参数指纹，换值须重导。名单与 `import_chat` 的描述串同源（由 spec.fullHistory 派生）。 */
