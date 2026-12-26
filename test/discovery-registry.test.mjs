@@ -62,8 +62,8 @@ test('defaultRoots：env 注入（不读 process.env）——DSH_HOME / GROK_HOM
 test('FORMATS 顺序固定（工具 schema enum 与默认扫描 / 流式产出顺序）', () => {
   assert.deepEqual(FORMATS, [
     'claude', 'codex', 'cursor', 'gemini', 'antigravity', 'reasonix', 'opencode', 'opencowork', 'mimocode',
-    'zcode', 'grokbuild', 'openclaw', 'pi', 'omp', 'hermes', 'kimi', 'kilocode', 'qoder', 'chatgpt', 'workbuddy', 'qwen', 'codebuddy',
-    'continue', 'cline', 'goose', 'dsh4', 'zed', 'crush', 'teleagent', 'trae', 'trae-cn', 'doubao', 'today', 'vibe', 'codearts', 'dsh', 'copilot-vscode', 'copilot-cli', 'cherrystudio', 'jcode', 'officeace'
+    'zcode', 'grokbuild', 'openclaw', 'joyclaw', 'pi', 'omp', 'hermes', 'kimi', 'kilocode', 'qoder', 'chatgpt', 'workbuddy', 'qwen', 'codebuddy',
+    'continue', 'cline', 'goose', 'dsh4', 'zed', 'crush', 'teleagent', 'trae', 'trae-cn', 'doubao', 'today', 'vibe', 'codearts', 'dsh', 'copilot-vscode', 'copilot-cli', 'cherrystudio', 'jcode', 'officeace',
   ])
 })
 
