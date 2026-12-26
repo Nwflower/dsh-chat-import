@@ -55,6 +55,7 @@ database → one session; a directory → batch. Root shapes:
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
+| `autoclaw` | AutoClaw (zwork) db runtime.sqlite (<app data>/AutoClaw*/accounts/<account>/runtime) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` is not a source of its own: it is the fallback entry for a file no source claimed.
@@ -190,6 +191,24 @@ thinking, text, and parallel tool calls) are bucketed per block, deduplicated
 within each bucket, and merged back in block order so no prose or tool calls are
 lost. Discarded duplicate snapshots are reported in `collapsedSnapshots` and
 `collapsedChars`.
+
+## AutoClaw
+
+`autoclaw` reads AutoClaw (Zhipu's zwork desktop app) `runtime.sqlite` databases under
+`<userData>/AutoClaw[-official|-oversea-official]/accounts/<account>/runtime` (plus the legacy
+`<userData>/runtime` layout). `path` accepts a database file, its `runtime` directory, an account
+directory or a userData root (in which case every account database is scanned, with per-account
+failure isolation). Keep the `-wal` sidecar next to the database so uncheckpointed writes are
+included. `sessionIds` selects individual sessions.
+
+The `neutral_session_entries` table materializes each assistant message as separate `reasoning`,
+`tool_call` and `answer` rows whose text duplicates the assistant body. The converter collapses
+these redundant projections (`collapsedProjections` / `collapsedProjectionChars`) while preserving
+prose, reasoning, tool calls paired with their results by `toolCallId`, token usage, timestamps and
+aborted turn status. Host-injected `resource` context is skipped (`droppedInjected`), and file
+attachments have no inline bytes so only their references are rendered as text
+(`droppedAttachments`). `compaction` entries use `firstKeptEntryId` as the kept-window boundary and
+become native DSH compaction checkpoints unless `fullHistory: true`.
 
 ## Related
 
