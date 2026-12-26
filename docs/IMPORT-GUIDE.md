@@ -39,7 +39,7 @@ database → one session; a directory → batch. Root shapes:
 | `qoder` | Qoder CLI session JSONL (~/.qoder/projects / ~/.qoder-cn/projects) |
 | `workbuddy` | WorkBuddy session JSONL (~/.workbuddy/projects, Desktop 5.9.x: ~/.workbuddy-ai/projects) |
 | `codebuddy` | CodeBuddy Code CLI session JSONL (~/.codebuddy/projects) |
-| `qwen` | Qwen Work CN (千问办公) session JSONL (~/.qwenworkcn/projects) |
+| `qwen` | Qwen Work (千问办公) JSONL (~/.qwenworkcn/projects) or SQLite agents.db (%APPDATA%/QwenWorkCN/data) |
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
 | `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
