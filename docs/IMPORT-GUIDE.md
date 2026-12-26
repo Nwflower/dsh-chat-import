@@ -55,11 +55,12 @@ database → one session; a directory → batch. Root shapes:
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
+| `officeace` | OfficeAce session journal (conversation-events under <install>/data or ~/.office-claw/runtime/data) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` is not a source of its own: it is the fallback entry for a file no source claimed.
 It auto-detects `dsh` / `claude` / `codex` / `cursor` / `reasonix` / `pi` / `openclaw` / `jcode` / `hermes`
-/ `qoder` / `vibe` / `codearts` / `codebuddy` / `cherrystudio` / `copilot-vscode` / `copilot-cli` / `generic` (content marker > path hint >
+/ `qoder` / `vibe` / `codearts` / `codebuddy` / `cherrystudio` / `officeace` / `copilot-vscode` / `copilot-cli` / `generic` (content marker > path hint >
 parser trial) and `parseFormat` forces one parser when detection is wrong.
 
 `doubao` reads the Chromium IndexedDB store of Doubao Desktop. Its conversation list is server-side,
@@ -190,6 +191,17 @@ thinking, text, and parallel tool calls) are bucketed per block, deduplicated
 within each bucket, and merged back in block order so no prose or tool calls are
 lost. Discarded duplicate snapshots are reported in `collapsedSnapshots` and
 `collapsedChars`.
+
+## OfficeAce
+
+`officeace` reads OfficeAce's conversation journal: `<data root>/conversation-events/<sha256(threadId)>/thread.json`
+plus one or more `<lo>-<hi>.json` event shards (a JSON array of `conversation.event` records). The data root is
+`<install dir>/data` for a portable install, or `$OFFICE_CLAW_DATA_DIR/runtime/data` (default
+`~/.office-claw/runtime/data`). Thread metadata (title, cwd, createdAt, preferredModel) is read from the sibling
+`storage.sqlite` (`oc_kv_hash`, `office-claw:thread:<threadId>`); without it the title falls back to the first user
+prompt. User prompts, streamed text/reasoning deltas, tool inputs and full tool results (the SQLite materialised
+view truncates results at 221 chars) are reconstructed from the event log. Pass a thread directory, a shard file,
+or the whole data root. The store has no compaction records, so it does not declare `fullHistory`.
 
 ## Related
 
