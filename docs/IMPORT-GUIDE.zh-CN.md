@@ -41,6 +41,7 @@
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
 | `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
+| `today` | Today / Today CN Desktop chat IndexedDB (%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb) |
 | `vibe` | Mistral Vibe CLI session directory (~/.vibe/logs/session) |
 | `codearts` | CodeArts Desktop session directory (~/.codearts/kernel/sessions) |
 | `continue` | Continue session JSON (~/.continue/sessions) |
@@ -62,6 +63,8 @@
 
 `doubao` 读的是豆包桌面版的 Chromium IndexedDB。它的会话列表在服务端，本地只为「客户端最近
 打开过」的会话保留正文，所以没有本地正文的会话不会被列出、也无法导入（不会凭空伪造会话）。
+
+`today` 读的是 Today / Today CN 桌面版的 Chromium IndexedDB（`%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb`；应用自更新会替换 `versions/` 下的运行体，userData 不变）。会话列表与标题在服务端，展示标题用首条用户提问兜底；更早的历史分段（`hasMoreOlder`）未缓存时计入 `olderUncachedSegments`，不伪造缺失轮次。工具调用只缓存了名称与状态（参数与结果内容不在本地），缺失的入参/出参分别计入 `missingToolInputs` / `missingToolOutputs`（结果按 status 合成空占位闭合调用）。附件只是服务端文件引用，转成一行占位文本并计入 `droppedAttachments`。
 
 `opencowork` 可以直接传数据库文件，也可以传 `.open-cowork` / `.next-cowork` 根（含 NextCoWork 的
 `data/` 子目录）。读取器按 schema 选择 legacy `content/sort_order` 或 next `parts/ordinal`，不按应用
@@ -104,7 +107,7 @@
 
 - `compacted`（claude，历史别名）—— 现在导入压缩摘要本来就是默认行为（原生 compaction 检查点），这个别名只为旧调用方保留。
 - `branch`（chatgpt）—— `main`（默认）只导入主线程；`all` 按分支路径各写一个会话。
-- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / goose / zed / crush）—— 只导入这些源会话 id。
+- `sessionIds`（一库多会话的来源：chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / today / goose / zed / crush）—— 只导入这些源会话 id。
 - `fullHistory`（支持压缩的来源）—— 设为 `true` 时导入全量历史，不写原生 compaction 检查点；默认 `false` 尊重压缩，模型看到的是「摘要检查点 + 其后的内容」。
 - `includeToolUseResult`（claude）—— 把结构化的 `toolUseResult` 附属件也附到每条工具结果后面，包括经 `structuredPatch` / `bashEditDiff` 得到的编辑 diff、问答，以及退出码这类标量元数据。默认 `false`。它会让转录明显变大，而且这个参数属于参数指纹的一部分，改了要重导（`force`）。
 - `lineage`（hermes）—— `tail` 表示只导入 lineage 的叶子会话。

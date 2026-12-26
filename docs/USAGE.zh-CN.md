@@ -49,6 +49,7 @@ import_chat({ format: "kilocode", path: "C:\Users\<you>\.local\share\kilo\kilo.d
 import_chat({ format: "teleagent", path: "C:\Users\<you>\.local\share\TeleAgent\users\<account>\teleagent.db" })
 import_chat({ format: "trae", path: "C:\Users\<you>\AppData\Roaming\Trae\User\workspaceStorage" })
 import_chat({ format: "doubao", path: "C:\Users\<you>\AppData\Local\Doubao\User Data" })
+import_chat({ format: "today", path: "C:\Users\<you>\AppData\Roaming\Today CN\IndexedDB" })
 import_chat({ format: "vibe", path: "C:\Users\<you>\.vibe\logs\session" })
 import_chat({ format: "codearts", path: "C:\Users\<you>\.codearts\kernel\sessions" })
 import_chat({ format: "copilot-vscode", path: "C:\Users\<you>\AppData\Roaming\Code\User\workspaceStorage" })
@@ -67,9 +68,11 @@ import_chat({ format: "local-jsonl", path: "D:\downloads\unknown.jsonl", parseFo
 
 `format: "opencode"` 认 opencode 的两个存储世代并自动分派：V1 是 `session` / `message` / `part`，V2 是 opencode 2.x 的 `session_v2` / `session_message`。两代共用同一个 `opencode.db`；V1 那三张表只是 V1→V2 迁移的来源，迁移之后旧行仍留在库里。插件只读命中的那一代，所以同一个会话不会被导入两次；两代都没有的库会直接报错，而不是显示成「没有会话」。
 
-`format: "teleagent"` 也接受 `users/` 多账户目录（逐个账户枚举 `<账户>/teleagent.db`），或 `TeleAgent/` 数据根。`format: "trae"` 接受 Trae 的 `User` 根、`workspaceStorage`、`globalStorage`，也可以直接给 `state.vscdb` 的路径。`format: "doubao"` 接受豆包的 `User Data` 根、某个 profile 目录、`IndexedDB` 目录，或直接给某个 `chrome_doubao-chat_0.indexeddb.leveldb` 库目录。
+`format: "teleagent"` 也接受 `users/` 多账户目录（逐个账户枚举 `<账户>/teleagent.db`），或 `TeleAgent/` 数据根。`format: "trae"` 接受 Trae 的 `User` 根、`workspaceStorage`、`globalStorage`，也可以直接给 `state.vscdb` 的路径。`format: "doubao"` 接受豆包的 `User Data` 根、某个 profile 目录、`IndexedDB` 目录，或直接给某个 `chrome_doubao-chat_0.indexeddb.leveldb` 库目录。`format: "today"` 接受 Today / Today CN 桌面版的数据根（`%APPDATA%/Today CN`）、其 `IndexedDB` 目录，或直接给某个 `http_today-desktop.localhost_0.indexeddb.leveldb` 库目录。
 
 豆包的会话列表在服务端，本地只为**最近打开过**的对话保留正文。所以它只列出并导入本地确实有正文的会话；没有正文的会话不会出现在列表里，也没法导入（不拿标题凑空壳）。一个都读不到时会直接报错，并点名库路径与解不开的记录数。
+
+Today（Today CN 桌面版）有同样的服务端边界：会话标题在服务端，导入出来的会话用首条用户提问兜底标题；客户端没缓存的更早历史分段按会话如实报 `olderUncachedSegments`。工具调用只缓存了名称与状态（没有参数、没有结果正文）：缺失项计入 `missingToolInputs` / `missingToolOutputs`，每个调用以合成的空结果闭合。附件只是服务端文件引用——保留一行占位文本并计入 `droppedAttachments`。
 
 `format: "copilot-vscode"` 导入 VS Code Copilot 的 version 3 `chatSessions/*.json`，
 可传 `workspaceStorage` 根、`chatSessions` 目录或单个 JSON 文件。面板自动发现

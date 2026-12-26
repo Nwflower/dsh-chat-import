@@ -43,6 +43,7 @@ database → one session; a directory → batch. Root shapes:
 | `trae` | Trae Work state.vscdb (Trae/User/workspaceStorage or globalStorage) |
 | `trae-cn` | Trae CN encrypted database.db (SQLCipher v4, `%APPDATA%/Trae CN/ModularData/ai-agent` or the TRAE SOLO CN twin; key via [trae-chat-exporter](https://github.com/0xnolanyu/trae-chat-exporter)) |
 | `doubao` | Doubao Desktop chat IndexedDB (<User Data>/<profile>/IndexedDB/chrome_doubao-chat_0.indexeddb.leveldb) |
+| `today` | Today / Today CN Desktop chat IndexedDB (%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb) |
 | `vibe` | Mistral Vibe CLI session directory (~/.vibe/logs/session) |
 | `codearts` | CodeArts Desktop session directory (~/.codearts/kernel/sessions) |
 | `continue` | Continue session JSON (~/.continue/sessions) |
@@ -65,6 +66,8 @@ parser trial) and `parseFormat` forces one parser when detection is wrong.
 `doubao` reads the Chromium IndexedDB store of Doubao Desktop. Its conversation list is server-side,
 so the local store only holds bodies for conversations the client has recently opened — sessions
 without a locally cached body are not listed and cannot be imported (nothing is fabricated).
+
+`today` reads the Chromium IndexedDB store of Today / Today CN Desktop (`%APPDATA%/Today CN/IndexedDB/http_today-desktop.localhost_0.indexeddb.leveldb`, an Electron app that auto-updates its runtime under `versions/` while keeping userData). Conversation titles and the session list live server-side, so a session's display title falls back to its first user prompt; older history pages the client has not cached (`hasMoreOlder`) are reported as `olderUncachedSegments` and not fabricated. Tool calls keep only their name and status (arguments/results are not cached locally), so missing inputs/outputs are counted (`missingToolInputs` / `missingToolOutputs`) and results are synthesized as empty placeholders closed by status. Attachments are server-side file references only — rendered as text placeholders and counted as `droppedAttachments`.
 
 `opencowork` accepts either database file directly, or the `.open-cowork` / `.next-cowork` root (including
 NextCoWork's `data/` subdirectory). It selects the legacy `content/sort_order` or next `parts/ordinal`
@@ -111,7 +114,7 @@ Every parameter is declared in the tool schema; this is what each one does.
 
 - `compacted` (claude, legacy alias) — importing the compaction summary is the default behavior now (native compaction checkpoints); the alias only exists for older callers.
 - `branch` (chatgpt) — `main` (default) imports the main thread only; `all` writes one session per branch path.
-- `sessionIds` (multi-session sources: chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / goose / zed / crush) — import only these source session ids.
+- `sessionIds` (multi-session sources: chatgpt / opencode / opencowork / mimocode / kilocode / teleagent / zcode / trae / trae-cn / doubao / today / goose / zed / crush) — import only these source session ids.
 - `fullHistory` (compaction-aware sources) — `true` imports the full history without native compaction checkpoints; default `false` respects compaction, so the model sees the summary checkpoint plus what follows.
 - `includeToolUseResult` (claude) — also import the structured `toolUseResult` sidecar (edit diffs via `structuredPatch` / `bashEditDiff`, questions/answers, exit codes and other scalar metadata) as text appended to each tool result. Default `false`; it grows large transcripts noticeably, and the flag is part of the argument fingerprint (changing it requires `force`).
 - `lineage` (hermes) — `tail` imports only lineage leaf sessions.
