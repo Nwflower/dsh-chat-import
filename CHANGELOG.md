@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">新增功能</h3>
+
+- **新增 JoyClaw 会话导入（`format: "joyclaw"`）**：JoyClaw 0.2.1 内置 OpenClaw 运行时，将 `OPENCLAW_STATE_DIR` 指向 `%APPDATA%/JoyClaw/state`，会话转录落在 `state/agents/<agentId>/sessions/*.jsonl` 并配同目录 `sessions.json` 标题索引。OpenClaw 的会话持久化由 `@mariozechner/pi-coding-agent` 的 SessionManager 负责，因此转录实际是 **pi 家族 v3** 形态（`parentId` 树、`toolCall` 块、`toolResult` 角色条目、`compaction` 检查点），与 `~/.openclaw` 的 Claude 形态词汇不同；转换器复用仓库既有 pi-family 引擎并只声明 JoyClaw 身份与标题优先级，不复制解析实现。发现层按 `JoyClaw/state/agents` 路径签名独占识别，避免与 `~/.openclaw` 混淆；支持单文件 / 目录批量、标题索引、文本与思考、工具调用与结果配对、原生压缩检查点（`fullHistory` 契约）、工作目录与畸形行计数上报。
+
+<h3 id="en-unreleased">New Features</h3>
+
+- **JoyClaw session import (`format: "joyclaw"`)**: JoyClaw 0.2.1 bundles the OpenClaw runtime with `OPENCLAW_STATE_DIR` set to `%APPDATA%/JoyClaw/state`, writing transcript JSONL files under `state/agents/<agentId>/sessions/` with a sibling `sessions.json` title index. OpenClaw delegates transcript persistence to `@mariozechner/pi-coding-agent`'s SessionManager, so the on-disk format is **pi-family v3** (`parentId` tree, `toolCall` blocks, `toolResult` role entries, `compaction` checkpoints) — a different vocabulary from the Claude-style `~/.openclaw` transcripts. The converter reuses the existing pi-family engine with only JoyClaw's identity and title precedence declared, without copying parsing logic. The discovery descriptor claims the `JoyClaw/state/agents` path exclusively so the two products cannot be confused; single-file and directory imports, title index, prose and reasoning, tool call/result pairing, native compaction checkpoints (`fullHistory` contract), working directories and malformed-line reporting are supported.
+
 ## [0.27.0] - 2026-12-25
 
 [中文](#cn-0.27.0) | [English](#en-0.27.0)
