@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { registerSessionHint } from '../lib/prompt-hint.mjs'
 import { makeCtx as makeHostCtx } from './_support/fake-host.mjs'
 
@@ -139,4 +139,49 @@ test('迁移提示：会话在发现期间结束 → 不告警、不记记忆', 
   let hints = {}
   try { hints = JSON.parse(readFileSync(join(env.registryDir, 'hints.json'), 'utf8')) } catch { /* 未写记忆文件 */ }
   assert.equal(hints[cwd], undefined, '没提示出去就不记记忆')
+})
+
+test('迁移提示：cwd 是家目录或其上级 → 不扫描、不提示', async () => {
+  const env = makeCtx()
+  const above = mkdtempSync(join(tmpdir(), 'dsh-hint-above-'))
+  const fakeHome = join(above, 'home')
+  seedCodexHistory(fakeHome)
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  process.env.HOME = process.env.USERPROFILE = fakeHome
+  try {
+    registerSessionHint(env.ctx, env.registryDir)
+    const contexts = []
+    await fireSessionStart(env, fakeHome, (def) => contexts.push(def))
+    await fireSessionStart(env, fakeHome + sep, (def) => contexts.push(def))
+    await fireSessionStart(env, above, (def) => contexts.push(def))
+    assert.equal(contexts.length, 0, '家目录及其上级不提示')
+    // 家目录之下的项目照常提示
+    const project = join(fakeHome, 'project')
+    seedCodexHistory(project)
+    await fireSessionStart(env, project, (def) => contexts.push(def))
+    assert.equal(contexts.length, 1, '家目录下的项目仍提示')
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
+test('迁移提示：目录项超过上限 → 不提示；依赖目录不计数', async () => {
+  const env = makeCtx()
+  const cwd = mkdtempSync(join(tmpdir(), 'dsh-hint-big-'))
+  seedCodexHistory(cwd) // 2026 / 08 / 14 / 文件 = 4 个目录项
+  mkdirSync(join(cwd, 'node_modules', 'a'), { recursive: true }) // +1（node_modules 本身）
+  writeFileSync(join(cwd, 'node_modules', 'a', 'index.js'), '', 'utf8')
+  const contexts = []
+  registerSessionHint(env.ctx, env.registryDir, { maxEntries: 4 })
+  await fireSessionStart(env, cwd, (def) => contexts.push(def))
+  assert.equal(contexts.length, 0, '超限不提示')
+  assert.throws(() => readFileSync(join(env.registryDir, 'hints.json')), '超限不记记忆')
+
+  const roomy = makeCtx()
+  registerSessionHint(roomy.ctx, roomy.registryDir, { maxEntries: 5 })
+  await fireSessionStart(roomy, cwd, (def) => contexts.push(def))
+  assert.equal(contexts.length, 1, '恰好等于上限仍提示')
 })
