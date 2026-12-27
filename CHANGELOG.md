@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">问题修复</h3>
+
+- **Qwen Work（千问办公）适配 2.9.x 的 SQLite 会话存储（`format: "qwen"`，不新增格式）**：2.9.1 升级把会话从 `~/.qwenworkcn/projects/<slug>/<uuid>.jsonl`（Claude 同构转写）迁进 `%APPDATA%/QwenWorkCN/data/agents.db`（WAL）——`chats` / `sub_chats` / `messages` 三表，`messages.parts` 是 AI SDK v5 UIMessage（text / data-image / artifact / `tool-<name>`，调用与结果同块，思考在 `tool-Thinking.input.text`）。发现层双代根并列（学 workbuddy 两代根），二代经 `host.readSessions('qwen', agents.db)` 取轻量摘要并把 `sub_chats.session_id` 作 `runtimeId` 透传，发现时过滤已迁移进库的一代同段对话（否则 3 条会话会重复列出）；导入按扩展名分派 `.db → 恒批量（sessionIds / qwen:// 短链 / WAL 指纹 / 预览）`、`.jsonl → 原一代路径零改动`。本机实测：一代 3 slug / 3 jsonl 仍全部可导，二代 **14 个有正文会话 / 28 条消息 / 91 对工具调用与结果 / 67 段思考 → 14 轮 / 308 事件，0 失败、重导幂等 14 alreadyImported**（修复前二代 14 条全部发现不到）。README 显示名由「Qwen」改为「Qwen Work」并改链 qwenwork.cn，消除与 Qwen Code（qwen-code CLI）的混淆。
+
+<h3 id="en-unreleased">Bug Fixes</h3>
+
+- **Qwen Work adapted to the 2.9.x SQLite session store (`format: "qwen"`, no new format)**: the 2.9.1 upgrade moved sessions from `~/.qwenworkcn/projects/<slug>/<uuid>.jsonl` (Claude-shaped transcripts) into `%APPDATA%/QwenWorkCN/data/agents.db` (WAL) — `chats` / `sub_chats` / `messages`, where `messages.parts` are AI SDK v5 UIMessages (text / data-image / artifact / `tool-<name>`; call and result share one block, reasoning sits in `tool-Thinking.input.text`). Discovery now scans both data generations (like WorkBuddy's two roots); the second generation reads lightweight summaries through `host.readSessions('qwen', agents.db)` and passes `sub_chats.session_id` as `runtimeId` so the discovery layer filters out first-generation transcripts already migrated into the database (three sessions would otherwise be listed twice). Import dispatches by extension: `.db → always-batch (sessionIds / qwen:// short link / WAL fingerprint / preview)`, `.jsonl → the untouched first-generation path`. Measured on this machine: all 3 first-generation slugs still import; the second generation yields **14 sessions with content / 28 messages / 91 paired tool calls and results / 67 reasoning blocks → 14 turns / 308 events, 0 failures, re-import reports 14 `alreadyImported`** (before the fix none of the 14 were discoverable). The README label changed from "Qwen" to "Qwen Work" (linking qwenwork.cn) to stop conflating it with Qwen Code.
+
 ## [0.27.0] - 2026-12-25
 
 [中文](#cn-0.27.0) | [English](#en-0.27.0)
@@ -1229,3 +1241,5 @@ All notable changes to `dsh-chat-import` are documented here, newest first.
 ## [0.1.x] - 2026-08-13 ~ 2026-08-14
 
 - 首个发布版本，支持早期外部 Agent 会话导入。
+
+- **Qwen Work adapted to the 2.9.x SQLite session store (`format: "qwen"`, no new format)**: the 2.9.1 upgrade moved sessions from `~/.qwenworkcn/projects/<slug>/<uuid>.jsonl` (Claude-shaped transcripts) into `%APPDATA%/QwenWorkCN/data/agents.db` (WAL) — `chats` / `sub_chats` / `messages`, where `messages.parts` are AI SDK v5 UIMessages (text / data-image / artifact / `tool-<name>`; call and result share one block, reasoning sits in `tool-Thinking.input.text`). Discovery now scans both data generations (like WorkBuddy's two roots); the second generation reads lightweight summaries through `host.readSessions('qwen', agents.db)` and passes `sub_chats.session_id` as `runtimeId` so the discovery layer filters out first-generation transcripts already migrated into the database (three sessions would otherwise be listed twice). Import dispatches by extension: `.db → always-batch (sessionIds / qwen:// short link / WAL fingerprint / preview)`, `.jsonl → the untouched first-generation path`. Measured on this machine: all 3 first-generation slugs still import; the second generation yields **14 sessions with content / 28 messages / 91 paired tool calls and results / 67 reasoning blocks → 14 turns / 308 events, 0 failures, re-import reports 14 `alreadyImported`** (before the fix none of the 14 were discoverable). The README label changed from "Qwen" to "Qwen Work" (linking qwenwork.cn) to stop conflating it with Qwen Code.
