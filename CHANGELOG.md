@@ -2,6 +2,24 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [0.27.1] - 2026-12-27
+
+[中文](#cn-0.27.1) | [English](#en-0.27.1)
+
+<h3 id="cn-0.27.1">问题修复</h3>
+
+- **新会话迁移提示不再扫描家目录与超大目录树**：0.27.0 起，工作区是家目录时，新建或重新打开会话都会用全部来源格式递归扫描整个家目录，可能耗尽宿主进程的堆内存并使其反复崩溃。现在工作区是家目录或其上级、或其中文件与目录超过 10,000 个（依赖 / 构建目录不计）时，不扫描也不提示；`/import` 与面板不受影响。本机合成的 1.2 万个文件的工作区，会话启动时的处理从 3.5 秒降到 39 毫秒。
+- **迁移提示的扫描不再拖住会话**：扫描改在后台进行。此前宿主要等扫描结束才放会话进入空闲，期间新消息只排队不执行。提示因此可能在首轮之后才进入模型上下文。
+- **没有历史的工作区不再每次重扫**：扫描后没有发现聊天历史的工作区，24 小时内不再重扫；有扫描目标失败时不记录，下个会话重试。
+
+<h3 id="en-0.27.1">Bug Fixes</h3>
+
+- **The new-session migration hint no longer scans the home directory or very large trees**: since 0.27.0, creating or reopening a session whose workspace is the home directory scanned the whole home directory with every source format, which could exhaust the host process heap and crash it repeatedly. There is now no scan and no hint when the workspace is the home directory or one of its parents, or holds more than 10,000 files and folders (dependency and build folders not counted); `/import` and the panel are unaffected. On a synthetic 12,000-file workspace, the work done at session start dropped from 3.5 s to 39 ms.
+- **The migration hint scan no longer holds up the session**: the scan now runs in the background. The host used to wait for it before letting the session go idle, so new messages were queued but not run. The hint may therefore reach the model only after the first turn.
+- **Workspaces with no history are no longer rescanned every time**: a workspace where no chat history was found is not scanned again for 24 hours. If any scan target failed, nothing is recorded and the next session retries.
+
+**Full Changelog**: [v0.27.0...v0.27.1](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.0...v0.27.1)
+
 ## [0.27.0] - 2026-12-25
 
 [中文](#cn-0.27.0) | [English](#en-0.27.0)
