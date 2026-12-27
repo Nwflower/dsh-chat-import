@@ -154,9 +154,9 @@ test('convertOfficeaceJson: args 元数据覆盖（SQLite 线程行）——标�
   const titles = out.events.filter((e) => e.type === 'session/title')
   assert.equal(titles.length, 1)
   assert.equal(titles[0].data.title, '数据库里的标题')
-  // 会话级模型来自 args（provider 恒 officeace）
+  // 事件里的 metadata.model 优先于 args（偏好设置），用户改过偏好时记录的是实际使用的模型
   const first = out.events.find((e) => e.type === 'assistant/message')
-  assert.equal(first.data.message.source.model, 'model-from-db')
+  assert.equal(first.data.message.source.model, 'deepseek-test')
 })
 
 test('convertOfficeaceJson: 无 args.title 时标题回退首条提问', () => {
@@ -282,6 +282,107 @@ test('convertOfficeaceJson: JSONL 形态的兜底解析（未来换行式落盘�
   assert.equal(out.turns[0].steps[0].toolCalls.length, 2)
 })
 
+// ── 审查回归：invocation 分隔 / 事件去重 / 异常收尾 / 线程 id / JSONL 坏行 ─────────
+
+test('convertOfficeaceJson: 不同 invocationId 的正文不混在一起（先后调用与交错到达）', () => {
+  const sequential = [
+    ev(1, 'turn.started', { content: '两次调用' }),
+    textDelta(2, 'First ', { invocationId: 'inv-1' }),
+    textDelta(3, 'answer.', { invocationId: 'inv-1' }),
+    done(4, { invocationId: 'inv-1' }),
+    textDelta(5, 'Second ', { invocationId: 'inv-2' }),
+    textDelta(6, 'answer.', { invocationId: 'inv-2' }),
+    done(7, { invocationId: 'inv-2' }),
+    ev(8, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(sequential), { officeaceId: THREAD })
+  const texts = out.turns[0].steps.flatMap((s) => s.content.filter((c) => c.type === 'text').map((c) => c.text))
+  assert.deepEqual(texts, ['First answer.', 'Second answer.'])
+  assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
+
+  // 交错到达：A 的两块中间夹着 B 的两块，各自按 invocation 归并、不互相拼接
+  const interleaved = [
+    ev(1, 'turn.started', { content: '交错调用' }),
+    textDelta(2, 'A', { invocationId: 'inv-A' }),
+    textDelta(3, 'a', { invocationId: 'inv-B' }),
+    textDelta(4, 'B', { invocationId: 'inv-A' }),
+    textDelta(5, 'b', { invocationId: 'inv-B' }),
+    done(6, { invocationId: 'inv-A' }),
+    done(7, { invocationId: 'inv-B' }),
+    ev(8, 'turn.finished', { status: 'completed' }),
+  ]
+  const mixed = convertOfficeaceJson(events(interleaved), { officeaceId: THREAD })
+  const mixedTexts = mixed.turns[0].steps.flatMap((s) => s.content.filter((c) => c.type === 'text').map((c) => c.text))
+  assert.deepEqual(mixedTexts.sort(), ['AB', 'ab'])
+  assert.deepEqual(validateSessionEvents(mixed.events), { ok: true, problems: [] })
+})
+
+test('convertOfficeaceJson: 重复事件（相同 eventId / seq）去重并计数，不重复拼正文、不多出空轮', () => {
+  const one = [
+    ev(1, 'turn.started', { content: '去重' }),
+    textDelta(2, 'Hel'),
+    textDelta(3, 'lo'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'completed' }),
+  ]
+  const dup = convertOfficeaceJson(events([...one, one[2], one[3]]), { officeaceId: THREAD })
+  assert.equal(dup.turns.length, 1)
+  assert.equal(dup.turns[0].steps[0].content[0].text, 'Hello')
+  assert.equal(dup.duplicateEvents, 2)
+  assert.equal(dup.skipped, 2)
+  // 缺 eventId 时按 seq 去重
+  const noId = one.map(({ eventId, ...rest }) => rest)
+  const dupSeq = convertOfficeaceJson(events([...noId, noId[2]]), { officeaceId: THREAD })
+  assert.equal(dupSeq.turns.length, 1)
+  assert.equal(dupSeq.turns[0].steps[0].content[0].text, 'Hello')
+  assert.equal(dupSeq.duplicateEvents, 1)
+})
+
+test('convertOfficeaceJson: turn.finished.status=canceled 的轮次标记为 aborted 并计数', () => {
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '中止' }),
+    textDelta(2, '部分回答'),
+    done(3),
+    ev(4, 'turn.finished', { status: 'canceled' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(out.nonCompletedTurns, 1)
+  assert.equal(out.turns[0].aborted, true)
+  const end = out.events.find((e) => e.type === 'turn/end')
+  assert.equal(end.data.reason.kind, 'aborted')
+  assert.equal(out.turns[0].steps[0].content[0].text, '部分回答')
+})
+
+test('convertOfficeaceJson: JSONL 兜底路径解析失败的坏行计入 skipped（不静默）', () => {
+  const lines = fullTurnEvents().map((e) => JSON.stringify(e)).join('\n') + '\n{broken json\n'
+  const out = convertOfficeaceJson(lines, { officeaceId: THREAD })
+  assert.equal(out.turns.length, 1)
+  assert.equal(out.badLines, 1)
+  assert.equal(out.skipped, 1)
+})
+
+test('readOfficeaceThreadSummaries: 带连字符/下划线的 thread id 也能读到元数据', () => {
+  const dbPath = join(freshDshHome('oa-db-hyphen-'), 'storage.sqlite')
+  const id = 'thread_b-2'
+  writeSqliteFixture(dbPath, {
+    create: ['CREATE TABLE oc_kv_hash (key TEXT, field TEXT, value TEXT)'],
+    rows: {
+      oc_kv_hash: [
+        { key: 'office-claw:thread:' + id, field: 'id', value: id },
+        { key: 'office-claw:thread:' + id, field: 'title', value: '线程标题' },
+        { key: 'office-claw:thread:' + id, field: 'projectPath', value: CWD },
+        { key: 'office-claw:thread:' + id, field: 'createdAt', value: String(T0) },
+        { key: 'office-claw:thread:' + id, field: 'lastActiveAt', value: String(T0 + 9000) },
+        { key: 'office-claw:thread:' + id + ':activity', field: 'office:messageCount', value: '1' },
+      ],
+    },
+  })
+  const summaries = readOfficeaceThreadSummaries(dbPath)
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].id, id)
+  assert.equal(summaries[0].title, '线程标题')
+  assert.equal(summaries[0].directory, CWD)
+})
+
 // ── 读取层（SQLite 元数据 + 路径形态）───────────────────────────────────────
 
 test('readOfficeaceThreadSummaries: 合成 oc_kv_hash 库 → 线程摘要；非该库 → null', () => {
@@ -296,7 +397,7 @@ test('readOfficeaceThreadSummaries: 合成 oc_kv_hash 库 → 线程摘要；非
         { key: 'office-claw:thread:' + THREAD, field: 'createdAt', value: String(T0) },
         { key: 'office-claw:thread:' + THREAD, field: 'lastActiveAt', value: String(T0 + 9000) },
         { key: 'office-claw:thread:' + THREAD, field: 'preferredModel', value: 'deepseek-test' },
-        // activity 行与 default 线程不是会话，不进摘要
+        // activity 行不是会话，不进摘要；default 是非线程键（不以 thread_ 开头），也不进摘要
         { key: 'office-claw:thread:' + THREAD + ':activity', field: 'office:messageCount', value: '1' },
         { key: 'office-claw:thread:default', field: 'id', value: 'default' },
       ],
