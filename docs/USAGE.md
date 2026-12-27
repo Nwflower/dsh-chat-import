@@ -112,7 +112,7 @@ checkpoints unless `fullHistory: true`. See
   - the file is unchanged → skipped (`already-imported`) without re-reading;
   - the file grew **and** you have not chatted in the DSH session → only its **new turns** are appended (`appended`);
   - the file grew **but** you did chat in that DSH session → a **new copy** is created (`reimported.reason: 'continued-in-dsh'`) instead of appending into your conversation; both sessions are kept. Truncated files are reported and skipped (`sourceShrunk` / `storedShrunk`), and records written before the baseline existed get one conservative copy (`reason: 'baseline-missing'`). `force: true` always makes a fresh full copy under a new id.
-  - Doubao caches only a recent window of each conversation locally, so its turns are compared by time instead of count: only turns newer than the last imported one are appended, and turns already evicted from the cache stay in the DSH session. If older turns show up (you scrolled up in Doubao), they cannot be inserted; the result reports `olderTurnsSkipped`, and `force: true` gives you a complete copy.
+  - Doubao and Today cache only a recent window of each conversation locally, so their turns are compared by time instead of count: only turns newer than the last imported one are appended, and turns already evicted from the cache stay in the DSH session. If older turns show up (you scrolled up in the app), they cannot be inserted; the result reports `olderTurnsSkipped`, and `force: true` gives you a complete copy.
 
 ```
 import_chat({ format: "claude", path: "C:\Users\<you>\.claude\projects\<slug>\<sessionId>.jsonl" })

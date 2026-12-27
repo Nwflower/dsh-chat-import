@@ -6,7 +6,7 @@
 // （首导 / 幂等重导 / sessionIds 选择性补导 / 预览零副作用）与输出 schema 校验。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
@@ -25,6 +25,7 @@ import {
 import { todaySource } from '../lib/discovery/indexeddb.mjs'
 import { apply } from '../lib/index.mjs'
 import { makeCtx, chatDef } from './_support/fake-host.mjs'
+import { freshDshHome } from './_support/tmp-db.mjs'
 
 // ── 合成字节：V8 结构化序列化（只写夹具需要的类型）─────────────────────────────
 
@@ -419,6 +420,190 @@ test('import today：首导落盘（计数透出 olderUncachedSegments），重�
     assert.equal(preview.total, 2)
     assert.equal(fresh.persistence.sessions.size, before)
     assert.deepEqual(validateJsonSchemaValue(executeSchema(), preview), [], '预览条目同样要过输出 schema')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// ── 移动窗口重导（走 import_chat，与 D29 / test/moving-window.test.mjs 同口径）──────
+
+function todayTurns(orders) {
+  return orders.map((n) => [
+    message({
+      id: 'msg_aw_u' + n, conversationId: 'conv-alpha', role: 'user', order: n,
+      parts: [{ messageType: 'text', content: { text: 'Q' + n } }],
+    }),
+    message({
+      id: 'msg_aw_a' + n, conversationId: 'conv-alpha', role: 'assistant', order: n + 0.5,
+      parts: [{ messageType: 'text', content: { text: 'A' + n } }],
+    }),
+  ]).flat()
+}
+
+// 每次改写库目录里的 .log（换文件名模拟 LevelDB 轮换，也测试内容签名）
+function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], appendToLog = false } = {}) {
+  mkdirSync(dir, { recursive: true })
+  if (appendToLog && existsSync(join(dir, file))) {
+    const body = readFileSync(join(dir, file))
+    const batch = Buffer.concat([
+      Buffer.alloc(8),
+      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(1); return b })(),
+      Buffer.from([1]),
+      dataRecordKey(6, 1, 'msg-extra-' + Date.now()),
+      Buffer.from([0x30]), // V8 null（追加一条无害记录，只为让 .log 文件与被追加的内容签名变化）
+    ])
+    writeFileSync(join(dir, file), Buffer.concat([body, Buffer.from([1]), batch.subarray(11)]))
+    return
+  }
+  for (const name of readdirSync(dir)) rmSync(join(dir, name))
+  writeFakeTodayDb(dir, { messages: [...todayTurns(orders), ...extraMessages], segment: null })
+  if (file !== '000001.log') {
+    const body = readFileSync(join(dir, '000001.log'))
+    rmSync(join(dir, '000001.log'))
+    writeFileSync(join(dir, file), body)
+  }
+}
+
+function setupTodayWindow(orders) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-today-window-'))
+  const dbDir = join(root, 'IndexedDB', `http_today-desktop.localhost_0${TODAY_IDB_SUFFIX}`)
+  rewriteTodayDb(dbDir, orders)
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = freshDshHome('dsh-home-today-window-')
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  const { stat } = ctx.fs
+  ctx.fs.stat = async (target) => {
+    const info = await stat.call(ctx.fs, target)
+    if (!info || info.type !== 'directory') return info
+    const st = statSync(target.displayPath)
+    return { ...info, size: st.size, version: String(st.mtimeMs) }
+  }
+  apply(ctx)
+  const def = chatDef(ctx, 'today')
+  const run = async (args = {}) => {
+    const value = await def.execute({ path: dbDir, ...args })
+    assert.deepEqual(validateJsonSchemaValue(def.output.schema, value), [])
+    return value
+  }
+  const prompts = () => [...persistence.sessions.values()].map((s) => s.events
+    .filter((e) => e.type === 'user/message' && e.data.source.kind === 'user').map((e) => e.data.content[0].text).join(','))
+  return { root, dbDir, prevHome, run, prompts, persistence }
+}
+
+test('import today：往上翻补回更早的轮不重复追加，上报 olderTurnsSkipped；force 得完整副本', async () => {
+  const { root, prevHome, dbDir, run, prompts } = setupTodayWindow([3, 4])
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts(), ['Q3,Q4'])
+    // 首轮从回答中间开始（空提问），往上翻后补回 Q1：时间不变，轮数从 2 变 4
+    rewriteTodayDb(dbDir, [1, 2, 3, 4], { file: '000002.log' })
+    const scrolled = await run()
+    assert.equal(scrolled.alreadyImported, 1)
+    assert.equal(scrolled.results[0].olderTurnsSkipped, 2)
+    assert.deepEqual(prompts(), ['Q3,Q4'])
+    // 补回旧轮的同时又多了新轮：只续写新轮
+    rewriteTodayDb(dbDir, [1, 2, 3, 4, 5], { file: '000003.log' })
+    const both = await run()
+    assert.equal(both.results[0].appendedTurns, 1)
+    assert.equal(both.results[0].olderTurnsSkipped, 2)
+    assert.deepEqual(prompts()[0], 'Q3,Q4,Q5')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：缓存窗口滑动后轮数不变也能续写新轮；旧轮被淘汰不误判变化', async () => {
+  const { root, prevHome, dbDir, run, prompts } = setupTodayWindow([1, 2])
+  try {
+    assert.equal((await run()).imported, 1)
+    rewriteTodayDb(dbDir, [2, 3], { file: '000002.log' })
+    assert.equal((await run()).results[0].appendedTurns, 1)
+    assert.equal(prompts()[0], 'Q1,Q2,Q3')
+    rewriteTodayDb(dbDir, [3], { file: '000003.log' })
+    assert.equal((await run()).alreadyImported, 1)
+    rewriteTodayDb(dbDir, [3, 4], { file: '000004.log' })
+    assert.equal((await run()).results[0].appendedTurns, 1)
+    assert.equal(prompts()[0], 'Q1,Q2,Q3,Q4')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：往已有 .log 追加内容时目录 stat 不变仍可发现内容变化', async () => {
+  const { root, prevHome, dbDir, run, prompts } = setupTodayWindow([1])
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.equal((await run()).alreadyImported, 1)
+    const before = statSync(dbDir).mtimeMs
+    rewriteTodayDb(dbDir, [1, 2], { file: '000001.log', appendToLog: true })
+    assert.equal(statSync(dbDir).mtimeMs, before, '夹具前提：目录 mtime 没变')
+    // 目录 stat 不变，但 .log 内追加了记录 → 内容签名变化，触发重新读取（而不是短路径跳过）
+    assert.equal((await run()).alreadyImported, 1)
+    assert.deepEqual(prompts(), ['Q1'])
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：用户数据根 / IndexedDB / 库目录都能导入与预览，多个库逐库汇总', async () => {
+  const { root, prevHome, dbDir, run } = setupTodayWindow([1])
+  try {
+    for (const path of [root, join(root, 'IndexedDB'), dbDir]) {
+      assert.equal((await run({ path, preview: true })).total, 1, path)
+    }
+    assert.equal((await run({ path: root })).imported, 1)
+    assert.equal((await run({ path: dbDir })).alreadyImported, 1)
+    const second = join(root, 'IndexedDB', 'http_today-desktop.localhost_1.indexeddb.leveldb')
+    rewriteTodayDb(second, [7])
+    assert.equal((await run({ path: root, preview: true })).total, 2)
+    const both = await run({ path: root })
+    assert.deepEqual([both.total, both.imported, both.alreadyImported], [2, 1, 1])
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：首轮是空提问时面板标题与导入后标题一致（取首条用户提问）', async () => {
+  const orphan = message({
+    id: 'msg_aw_a0', conversationId: 'conv-orphan', role: 'assistant', order: 0,
+    parts: [{ messageType: 'text', content: { text: '合成主动推送' } }],
+  })
+  const earlyUser = message({
+    id: 'msg_aw_u_early', conversationId: 'conv-orphan', role: 'user', order: 1,
+    parts: [{ messageType: 'text', content: { text: 'Q1' } }],
+  })
+  const { root, prevHome, dbDir, run, persistence } = setupTodayWindow([1])
+  try {
+    // 首轮是孤儿 assistant（空提问），往上翻才补回 Q1：面板标题取首条用户提问
+    rewriteTodayDb(dbDir, [1], { extraMessages: [orphan, earlyUser] })
+    const summary = readTodaySessionSummaries(dbDir).find((s) => s.id === 'conv-orphan')
+    await run()
+    const target = persistence.sessions.get('import-conv-orphan')
+    const pinned = target.events.find((e) => e.type === 'session/title')
+    assert.equal(summary.title, 'Q1')
+    assert.match(pinned && pinned.data.title, /Q1/)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：同一消息出现在两个 scopeKey 下时按 id 去重，提问不重复', async () => {
+  const duplicate = message({
+    id: 'msg_aw_u1', conversationId: 'conv-alpha', role: 'user', order: 1,
+    parts: [{ messageType: 'text', content: { text: 'Q1' } }],
+    scopeKey: 'https://api.example.test|user-other',
+  })
+  const { root, prevHome, dbDir, run, prompts } = setupTodayWindow([1])
+  try {
+    rewriteTodayDb(dbDir, [1], { extraMessages: [duplicate] })
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts(), ['Q1'])
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
