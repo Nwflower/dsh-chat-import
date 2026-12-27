@@ -324,7 +324,7 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 
 两个可选钩子在 DSH 会话启动时运行（host 的 `agent/session-start` 事件），作用域都是 agent 级，绝不碰你的 transcript：
 
-- **迁移提示（默认开）** —— 如果会话工作区里有可发现的外部聊天历史（已导入的或可导入的），就注入一行 `PromptContext`，告诉模型怎么继续（`/import` 打开侧边栏面板，或 `/import [source] <path>` 直接导入）。per-project 记忆保证同一个工作区只提示一次；设 `DSH_IMPORT_SESSION_HINT=0` 可以关闭。
+- **迁移提示（默认开）** —— 如果会话工作区里有可发现的外部聊天历史（已导入的或可导入的），就注入一行 `PromptContext`，告诉模型怎么继续（`/import` 打开侧边栏面板，或 `/import [source] <path>` 直接导入）。per-project 记忆保证同一个工作区只提示一次；设 `DSH_IMPORT_SESSION_HINT=0` 可以关闭。工作区是家目录或其上级、或其中文件与目录超过 10,000 个（依赖 / 构建目录不计）时，不做扫描也不提示；`/import` 与面板不受影响。
 - **Claude 上下文桥接（默认关）** —— 设 `DSH_IMPORT_CONTEXT_BRIDGE=1`，把 Claude Code 的上下文资产桥进会话：`~/.claude/memory/*.md`（按 `feedback` > `project` > `reference` > `user` 分组，8 KiB 上限，按 mtime 缓存重读）、项目根的 `CLAUDE.md` **与全局 `~/.claude/CLAUDE.md`**，以及 `~/.claude/skills/*/SKILL.md`（注册成该 agent 独有的 `claude-<name>` 技能）。
 
 ### 设置页（会话导入）
