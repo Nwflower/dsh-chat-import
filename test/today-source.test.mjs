@@ -26,94 +26,8 @@ import { todaySource } from '../lib/discovery/indexeddb.mjs'
 import { apply } from '../lib/index.mjs'
 import { makeCtx, chatDef } from './_support/fake-host.mjs'
 import { freshDshHome } from './_support/tmp-db.mjs'
-
-// ── 合成字节：V8 结构化序列化（只写夹具需要的类型）─────────────────────────────
-
-function varintBytes(value) {
-  const out = []
-  let n = value
-  do {
-    let byte = n & 0x7f
-    n = Math.floor(n / 128)
-    if (n > 0) byte |= 0x80
-    out.push(byte)
-  } while (n > 0)
-  return Buffer.from(out)
-}
-
-function v8String(text) {
-  // 含非 latin1 字符（夹具里的中文）→ kTwoByteString（utf16le，长度按字节数），与 V8 的编码选择同形
-  if (/[^\x00-\xff]/.test(text)) {
-    const body = Buffer.from(text, 'utf16le')
-    return Buffer.concat([Buffer.from([0x63]), varintBytes(body.length), body])
-  }
-  const body = Buffer.from(text, 'latin1')
-  return Buffer.concat([Buffer.from([0x22, body.length]), body])
-}
-
-function v8Int(value) {
-  return Buffer.concat([Buffer.from([0x49]), varintBytes((value << 1) ^ (value >> 31))])
-}
-
-function v8Bool(value) {
-  return Buffer.from([value ? 0x54 : 0x46])
-}
-
-function v8Null() {
-  return Buffer.from([0x30])
-}
-
-/** 递归编码：仅支持夹具用到的 string / number / boolean / null / array / plain object。 */
-function v8Value(value) {
-  if (value === null || value === undefined) return v8Null()
-  if (typeof value === 'string') return v8String(value)
-  if (typeof value === 'boolean') return v8Bool(value)
-  if (typeof value === 'number') return v8Int(value)
-  if (Array.isArray(value)) {
-    return Buffer.concat([
-      Buffer.from([0x41]),
-      varintBytes(value.length),
-      ...value.map(v8Value),
-      Buffer.from([0x24]),
-      varintBytes(0),
-      varintBytes(value.length),
-    ])
-  }
-  const entries = Object.entries(value)
-  const parts = [Buffer.from([0x6f])]
-  for (const [key, item] of entries) {
-    parts.push(v8String(key))
-    parts.push(v8Value(item))
-  }
-  parts.push(Buffer.from([0x7b]))
-  parts.push(varintBytes(entries.length * 2))
-  return Buffer.concat(parts)
-}
-
-function ssv(payload) {
-  return Buffer.concat([Buffer.from([0xff, 0x15, 0xfe]), Buffer.alloc(12), payload])
-}
-
-// 数据记录键：前缀（db / os / index=1）+ IDB 键（这里用字符串键，转换器只认值形状）
-function dataRecordKey(db, os, userKey) {
-  const prefix = Buffer.from([0x00, db, os, 0x01])
-  const body = Buffer.alloc(userKey.length * 2)
-  for (let i = 0; i < userKey.length; i++) body.writeUInt16BE(userKey.charCodeAt(i), i * 2)
-  return Buffer.concat([prefix, Buffer.from([1]), varintBytes(userKey.length), body])
-}
-
-function logFile(entries) {
-  const parts = [Buffer.alloc(8), Buffer.alloc(4)]
-  parts[1].writeUInt32LE(entries.length)
-  for (const { key, value } of entries) {
-    parts.push(Buffer.from([1]), varintBytes(key.length), key, varintBytes(value.length), value)
-  }
-  const batch = Buffer.concat(parts)
-  const header = Buffer.alloc(7)
-  header.writeUInt16LE(batch.length, 4)
-  header[6] = 1
-  return Buffer.concat([header, batch])
-}
+import { dataRecordKey, logFile, ssv, v8Value } from './_support/leveldb-fixture.mjs'
+import { assertSeqContinuity } from './_support/session-invariants.mjs'
 
 // ── 合成库：两个会话（一问一答 + 主动推送带工具轮）+ 一条分段元数据 ─────────────
 
@@ -130,8 +44,8 @@ function message(overrides) {
     state: 'completed',
     isFinal: true,
     originClientMessageId: 'tc:task:' + overrides.order,
-    createdAt: iso(overrides.order),
-    updatedAt: iso(overrides.order),
+    createdAt: overrides.createdAt || iso(overrides.order),
+    updatedAt: overrides.createdAt || iso(overrides.order),
     scopeKey: 'https://api.example.test|user-synth',
     segmentId: 'seg-1',
     segmentOrder: overrides.order,
@@ -441,9 +355,20 @@ function todayTurns(orders) {
   ]).flat()
 }
 
-// 每次改写库目录里的 .log（换文件名模拟 LevelDB 轮换，也测试内容签名）
-function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], appendToLog = false } = {}) {
+// 把库目录内容整体换成给定消息（换文件名模拟 LevelDB 轮换，也测试内容签名）
+function writeTodayDbMessages(dir, messages, { file = '000001.log' } = {}) {
   mkdirSync(dir, { recursive: true })
+  for (const name of readdirSync(dir)) rmSync(join(dir, name))
+  writeFakeTodayDb(dir, { messages, segment: null })
+  if (file !== '000001.log') {
+    const body = readFileSync(join(dir, '000001.log'))
+    rmSync(join(dir, '000001.log'))
+    writeFileSync(join(dir, file), body)
+  }
+}
+
+// 每次改写库目录里的 .log（换文件名模拟 LevelDB 轮换，也测试内容签名）
+function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], appendToLog = false, messages = null } = {}) {
   if (appendToLog && existsSync(join(dir, file))) {
     const body = readFileSync(join(dir, file))
     const batch = Buffer.concat([
@@ -456,19 +381,13 @@ function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], 
     writeFileSync(join(dir, file), Buffer.concat([body, Buffer.from([1]), batch.subarray(11)]))
     return
   }
-  for (const name of readdirSync(dir)) rmSync(join(dir, name))
-  writeFakeTodayDb(dir, { messages: [...todayTurns(orders), ...extraMessages], segment: null })
-  if (file !== '000001.log') {
-    const body = readFileSync(join(dir, '000001.log'))
-    rmSync(join(dir, '000001.log'))
-    writeFileSync(join(dir, file), body)
-  }
+  writeTodayDbMessages(dir, messages ?? [...todayTurns(orders), ...extraMessages], { file })
 }
 
-function setupTodayWindow(orders) {
+function setupTodayWindow(orders, { messages = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-today-window-'))
   const dbDir = join(root, 'IndexedDB', `http_today-desktop.localhost_0${TODAY_IDB_SUFFIX}`)
-  rewriteTodayDb(dbDir, orders)
+  writeTodayDbMessages(dbDir, messages ?? todayTurns(orders))
   const prevHome = process.env.DSH_HOME
   process.env.DSH_HOME = freshDshHome('dsh-home-today-window-')
   const { ctx, persistence } = makeCtx(null, { real: true })
@@ -496,7 +415,7 @@ test('import today：往上翻补回更早的轮不重复追加，上报 olderTu
   try {
     assert.equal((await run()).imported, 1)
     assert.deepEqual(prompts(), ['Q3,Q4'])
-    // 首轮从回答中间开始（空提问），往上翻后补回 Q1：时间不变，轮数从 2 变 4
+    // 往上翻补回更早的轮 1、2：append-only 会话插不进去，只上报 olderTurnsSkipped
     rewriteTodayDb(dbDir, [1, 2, 3, 4], { file: '000002.log' })
     const scrolled = await run()
     assert.equal(scrolled.alreadyImported, 1)
@@ -587,6 +506,74 @@ test('import today：首轮是空提问时面板标题与导入后标题一致�
     const pinned = target.events.find((e) => e.type === 'session/title')
     assert.equal(summary.title, 'Q1')
     assert.match(pinned && pinned.data.title, /Q1/)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// 缓存从回答中间开始：第一轮是孤儿 assistant（空提问），之后才是完整的 Q1/A1。
+function orphanFirstTurn({ a0Time, q1Time, a1Time }) {
+  const text = (value) => [{ messageType: 'text', content: { text: value } }]
+  return [
+    message({ id: 'msg_aw_a0', conversationId: 'conv-orphan', role: 'assistant', order: 10, createdAt: iso(a0Time), parts: text('合成回答零') }),
+    message({ id: 'msg_aw_u1', conversationId: 'conv-orphan', role: 'user', order: 20, createdAt: iso(q1Time), parts: text('Q1') }),
+    message({ id: 'msg_aw_a1', conversationId: 'conv-orphan', role: 'assistant', order: 30, createdAt: iso(a1Time), parts: text('合成回答一') }),
+  ]
+}
+
+function orphanPrompt(q0Time) {
+  return message({
+    id: 'msg_aw_u0', conversationId: 'conv-orphan', role: 'user', order: 5, createdAt: iso(q0Time),
+    parts: [{ messageType: 'text', content: { text: 'Q0' } }],
+  })
+}
+
+test('import today：首轮从回答中间开始（空提问），往上翻补全开头不把已导入的轮当成新轮', async () => {
+  const initial = orphanFirstTurn({ a0Time: 10, q1Time: 20, a1Time: 30 })
+  const { root, prevHome, dbDir, run, prompts, persistence } = setupTodayWindow(null, { messages: initial })
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts(), [',Q1'], '首轮空提问 + 第二轮 Q1')
+    // 往上翻：同一轮的开头 Q0 补全（比已缓存的 A0 更早），按源序排在 A0 之前
+    rewriteTodayDb(dbDir, [], { file: '000002.log', messages: [orphanPrompt(5), ...initial] })
+    const scrolled = await run()
+    assert.equal(scrolled.imported, 0)
+    assert.equal(scrolled.alreadyImported, 1)
+    assert.equal(scrolled.results[0].appendedTurns, undefined, '补全的同一轮不能当成新轮追加')
+    assert.deepEqual(prompts(), [',Q1'], '已导入的轮不重复')
+    // 之后又出现新轮：仍能正常续写，轮号与 seq 连续
+    const later = [
+      orphanPrompt(5), ...initial,
+      message({ id: 'msg_aw_u2', conversationId: 'conv-orphan', role: 'user', order: 40, createdAt: iso(40), parts: [{ messageType: 'text', content: { text: 'Q2' } }] }),
+      message({ id: 'msg_aw_a2', conversationId: 'conv-orphan', role: 'assistant', order: 50, createdAt: iso(50), parts: [{ messageType: 'text', content: { text: '合成回答二' } }] }),
+    ]
+    rewriteTodayDb(dbDir, [], { file: '000003.log', messages: later })
+    const appended = await run()
+    assert.equal(appended.results[0].appendedTurns, 1)
+    assert.deepEqual(prompts(), [',Q1,Q2'])
+    assertSeqContinuity(persistence.sessions.get('import-conv-orphan').events)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('import today：补全的提问时间戳比已缓存消息还晚时，轮时间取该轮最早消息，不把已导入的轮当成新轮', async () => {
+  // 首轮孤儿 assistant 的 createdAt 是 10；第二轮提问 Q1 是 30（上次导入的末轮）
+  const initial = orphanFirstTurn({ a0Time: 10, q1Time: 30, a1Time: 40 })
+  const { root, prevHome, dbDir, run, prompts } = setupTodayWindow(null, { messages: initial })
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts(), [',Q1'])
+    // 往上翻补回 Q0，它的 createdAt（35）比已缓存的 A0 还晚（时钟偏差/回填），也晚于上次末轮 Q1（30）。
+    // 轮时间必须取该轮最早消息的时间（10），不能被补回的消息拉后成「新轮」而重复追加。
+    rewriteTodayDb(dbDir, [], { file: '000002.log', messages: [orphanPrompt(35), ...initial] })
+    const scrolled = await run()
+    assert.equal(scrolled.imported, 0)
+    assert.equal(scrolled.results[0].appendedTurns, undefined)
+    assert.deepEqual(prompts(), [',Q1'], '已导入的 Q1 不被重复追加')
+    assert.equal(readTodayDb(dbDir).sessions[0].turns[0].time, T0 + 10 * 1000, '首轮时间仍是该轮最早消息的 createdAt')
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
