@@ -2,10 +2,15 @@
 // 导入编排回归测试（全合成夹具，不掺任何真实 transcript 正文）。
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
-import { convertQwenChatJson } from '../lib/convert/qwen.mjs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, truncateSync, openSync, closeSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { convertQwenChatJson, MAX_IMAGE_FILE_BYTES } from '../lib/convert/qwen.mjs'
 import { validateSessionEvents } from '../lib/convert/index.mjs'
-import { qwenDefaultDbPaths, readQwenDb, readQwenDbSummaries } from '../lib/sources/qwen.mjs'
+import {
+  qwenDefaultDbPaths, readQwenDb, readQwenDbSummaries, qwenImageResolver,
+} from '../lib/sources/qwen.mjs'
 import { makeDiscoveryHost } from '../lib/discovery-host.mjs'
 import { SOURCES, defaultRoots, fileFormatsForPath } from '../lib/discovery/registry.mjs'
 import { discoverSessions, clearScanCache, clearInflightScans } from '../lib/discovery.mjs'
@@ -15,6 +20,10 @@ import { freshDshHome, tempDb } from './_support/tmp-db.mjs'
 import { makeCtx, chatDef } from './_support/fake-host.mjs'
 import { apply } from '../lib/index.mjs'
 import { hostAbs } from './_support/host-path.mjs'
+import { isMultiSessionFormat } from '../lib/toolkit.mjs'
+import { loadImports, resolveRegistryDir } from '../lib/imports.mjs'
+import { loadIgnores } from '../lib/ignore.mjs'
+import { invokeImportRoute } from './_support/index-fixtures.mjs'
 
 beforeEach(() => {
   clearScanCache()
@@ -296,3 +305,282 @@ test('import_chat qwen：agents.db 恒批量、逐会话落盘、sessionIds 过�
     assert.equal(one.imported ?? one.results.filter((r) => r.status === 'imported').length, 1)
   } finally { f.cleanup() }
 })
+
+// ── 一代回归（评审 CHANGES_REQUESTED #1 ~ #9）──────────────────────────────────
+
+// 一代转写夹具：~/.qwenworkcn/projects/<slug>/<uuid>.jsonl（Claude 同构）。
+function gen1Jsonl(sid, text = 'hello') {
+  return [
+    JSON.stringify({ type: 'workspace-directories', sessionId: sid, directories: [hostAbs('C:/Users/u/.qwenworkcn/workspace/ws'), hostAbs('E:/demo/proj')] }),
+    JSON.stringify({
+      type: 'user', sessionId: sid, timestamp: '2026-08-28T08:09:41.457Z', uuid: 'u1', parentUuid: null, isSidechain: false,
+      cwd: hostAbs('C:/Users/u/.qwenworkcn/workspace/ws'), humanInput: { text, mode: 'prompt' },
+      message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>env</system-reminder>' }] },
+    }),
+    JSON.stringify({
+      type: 'assistant', sessionId: sid, timestamp: '2026-08-28T08:09:50.000Z', uuid: 'a1', parentUuid: 'u1', isSidechain: false,
+      cwd: hostAbs('C:/Users/u/.qwenworkcn/workspace/ws'), message: { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+    }),
+  ].join('\n') + '\n'
+}
+
+test('回归 #1：import_chat qwen 目录没有 agents.db → 回退一代 JSONL 目录批量（2 会话来）且预览同样可用', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-gen1-dir-'))
+  try {
+    const p1 = join(root, 'slug-a'); const p2 = join(root, 'slug-b')
+    mkdirSync(p1, { recursive: true }); mkdirSync(p2, { recursive: true })
+    writeFileSync(join(p1, 'sid-1.jsonl'), gen1Jsonl('sid-1', 'hello'))
+    writeFileSync(join(p2, 'sid-2.jsonl'), gen1Jsonl('sid-2', 'world'))
+    assert.equal(isMultiSessionFormat('qwen', join(p1, 'sid-1.jsonl')), false)
+    const { ctx, persistence } = makeCtx(null, { real: true })
+    apply(ctx)
+    const def = chatDef(ctx, 'qwen')
+
+    const preview = await def.execute({ path: root, preview: true })
+    assert.equal(preview.mode, 'batch')
+    assert.equal(preview.total, 2)
+
+    const out = await def.execute({ path: root })
+    assert.equal(out.mode, 'batch')
+    assert.equal(out.failed, 0)
+    assert.equal(persistence.sessions.size, 2, JSON.stringify(out))
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('回归 #2：一代单文件保留「Qwen Work · 话题」标题、导入记录的 format 与落点参数指纹', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-gen1-file-'))
+  try {
+    const file = join(root, 'sid-single.jsonl')
+    writeFileSync(file, gen1Jsonl('sid-single', 'hello'))
+    const { ctx, persistence } = makeCtx(null, { real: true })
+    apply(ctx)
+    const def = chatDef(ctx, 'qwen')
+    const out = await def.execute({ path: file, restamp: true })
+    assert.equal(out.status, 'imported', JSON.stringify(out))
+    const saved = persistence.sessions.get(out.sessionId)
+    const titleEv = saved.events.find((e) => e.type === 'session/title')
+    assert.ok(titleEv, '钉了 session/title')
+    assert.equal(titleEv.data.title, 'Qwen Work · hello')
+    const registry = (await loadImports(resolveRegistryDir())).imports
+    const rec = registry[file]
+    assert.equal(rec.format, 'qwen', '导入记录保留 format 字段')
+    assert.ok(rec.args.includes('"restamp"'), '投放参数（restamp）进参数指纹：record.args=' + rec.args)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('回归 #3：multiSession 按路径区分 .db 与 .jsonl —— 一代会话按整文件隐藏、可删源；二代库仍按会话作用域', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [{ id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-uuid-a' }],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: [{ type: 'text', text: '答' }] },
+    ],
+  })
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-gen1-panel-'))
+  try {
+    const projects = join(root, '.qwenworkcn', 'projects')
+    mkdirSync(join(projects, 'slug'), { recursive: true })
+    const file = join(projects, 'slug', 'gen1-sid.jsonl')
+    writeFileSync(file, gen1Jsonl('gen1-sid', 'hi'))
+    assert.equal(isMultiSessionFormat('qwen', file), false, '一代 .jsonl 不是一库多会话')
+    assert.equal(isMultiSessionFormat('qwen', f.path), true, '二代 agents.db 是一库多会话')
+
+    const { ctx, webRoutes } = makeCtx(null, { real: true })
+    apply(ctx)
+    const call = (path, body) => invokeImportRoute(webRoutes.find((r) => r.path === path), body)
+    const scan = async (path) => {
+      const out = []
+      for (let after = 0, i = 0; i < 100; i++) {
+        const { data } = await call('/api-import/sessions', { source: 'qwen', query: '', path, epoch: 0, after })
+        out.push(...data.sessions)
+        after = data.cursor
+        if (data.done) return out
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      throw new Error('scan did not finish')
+    }
+
+    const rows = await scan(projects)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].sourcePath, file)
+
+    // (a) 隐藏一代会话：整文件键（不是 <path>#sessions:<id>）→ 复扫不回来
+    const hidden = await call('/api-import/hide', { items: [{ source: 'qwen', sourcePath: file, sessionId: 'gen1-sid' }] })
+    assert.equal(hidden.data.hidden, 1, JSON.stringify(hidden.data))
+    const ignores = await loadIgnores(resolveRegistryDir())
+    assert.ok(ignores.sources[file], '整文件键：' + JSON.stringify(Object.keys(ignores.sources)))
+    for (const k of Object.keys(ignores.sources)) assert.ok(!k.includes('#sessions:'), '一代不该写会话级键：' + k)
+    clearScanCache()
+    assert.equal((await scan(projects)).length, 0, '隐藏后复扫不再出现')
+    const back = await call('/api-import/unhide', { items: [{ source: 'qwen', sourcePath: file, sessionId: 'gen1-sid' }] })
+    assert.equal(back.data.unhidden, 1)
+
+    // (b) 删源：一代文件进到「仅默认数据根可删」这层（不是被当一库多会话拒绝）
+    const del = await call('/api-import/delete-source', { confirm: true, items: [{ source: 'qwen', sourcePath: file, sessionId: 'gen1-sid' }] })
+    assert.equal(del.data.results[0].status, 'refused')
+    assert.match(del.data.results[0].error, /default data location/)
+    assert.doesNotMatch(del.data.results[0].error, /many sessions/)
+
+    // 二代库行仍按会话作用域：整库删除被拒
+    const dbRows = await scan(f.path)
+    assert.equal(dbRows.length, 1)
+    const delDb = await call('/api-import/delete-source', { confirm: true, items: [{ source: 'qwen', sourcePath: f.path, sessionId: 'chat-a' }] })
+    assert.equal(delDb.data.results[0].status, 'refused')
+    assert.match(delDb.data.results[0].error, /many sessions/)
+  } finally {
+    f.cleanup()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// ── 建议项（#4 ~ #9）──────────────────────────────────────────────────────────
+
+test('#4 图片读取加固：UNC 拒绝、按魔数校验（声明不符/非图片拒绝）、stat 先行上限', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+  const mk = (data) => chatJson({ messages: [
+    { id: 'u1', role: 'user', createdAt: 100, parts: [{ type: 'data-image', data }, { type: 'text', text: '看图' }] },
+    { id: 'a1', role: 'assistant', createdAt: 110, parts: [{ type: 'text', text: '好' }] },
+  ] })
+  let calls = 0
+  const spy = (bytes) => () => { calls++; return bytes }
+
+  const unc = convertQwenChatJson(mk({ url: '\\\\server\\share\\pic.png', mediaType: 'image/png' }), { imageResolver: spy(png) })
+  assert.equal(calls, 0, 'UNC 路径不调用读取')
+  assert.equal(unc.imagesDegraded, 1)
+
+  const fake = convertQwenChatJson(mk({ url: 'E:/demo/fake.png', mediaType: 'image/png' }), { imageResolver: spy(Buffer.from('not an image at all')) })
+  assert.equal(fake.imagesDegraded, 1, '声明 image/png 但魔数不符 → 拒绝')
+
+  const mismatch = convertQwenChatJson(mk({ url: 'E:/demo/mis.png', mediaType: 'image/jpeg' }), { imageResolver: spy(png) })
+  assert.equal(mismatch.imagesDegraded, 1, '声明 jpeg 但魔数是 png → 拒绝')
+  assert.ok(!JSON.stringify(mismatch.events).includes('"type":"image"'))
+
+  const good = convertQwenChatJson(mk({ url: 'E:/demo/ok.png', mediaType: 'image/png' }), { imageResolver: spy(png) })
+  assert.equal(good.imagesDegraded, undefined)
+
+  // stat 先行：超过上限的文件不读
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-qwen-img-'))
+  try {
+    const big = join(dir, 'big.png')
+    const fd = openSync(big, 'w'); truncateSync(big, MAX_IMAGE_FILE_BYTES + 1); closeSync(fd)
+    assert.equal(qwenImageResolver(dir)(big), null, '超限文件 stat 阶段就拒绝')
+    assert.equal(qwenImageResolver(dir)(join(dir, 'missing.png')), null)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('#5 丢失信息上报：parts 解析失败计数（unparsableParts）与 unknownParts 进公开结果', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [{ id: 'sub-a', chatId: 'chat-a', sessionId: 'uuid-a' }],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: 'not-json' },
+      { id: 'm3', chatId: 'chat-a', sequence: 2, role: 'assistant', createdAt: 3000, parts: [{ type: 'text', text: '答' }, { type: 'mystery' }] },
+    ],
+  })
+  try {
+    assert.equal(readQwenDb(f.path)[0].unparsableParts, 1)
+    const { ctx } = makeCtx({})
+    apply(ctx)
+    const def = chatDef(ctx, 'qwen')
+    const out = await def.execute({ path: f.path })
+    const item = out.results[0]
+    assert.equal(item.unparsableParts, 1, JSON.stringify(item))
+    assert.equal(item.unknownParts, 1, JSON.stringify(item))
+    assert.deepEqual(validateJsonSchemaValue(def.output.schema, out), [], '计数已进输出 schema')
+    const preview = await def.execute({ path: f.path, preview: true })
+    assert.match(JSON.stringify(preview.results[0]), /unparsableParts/)
+  } finally { f.cleanup() }
+})
+
+test('#6 工具报错：AI SDK v5 output-error 只给 errorText → 结果文本取 errorText', () => {
+  const out = convertQwenChatJson(chatJson({
+    messages: [
+      { id: 'u1', role: 'user', createdAt: 100, parts: [{ type: 'text', text: '跑一下' }] },
+      { id: 'a1', role: 'assistant', createdAt: 110, parts: [
+        { type: 'tool-Bash', toolCallId: 'call-e', toolName: 'Bash', state: 'output-error', input: { command: 'false' }, errorText: 'command failed: exit 1' },
+      ] },
+    ],
+  }))
+  const results = out.events.filter((e) => e.type === 'tool/result')
+  assert.equal(results.length, 1)
+  assert.equal(results[0].data.message.content[0].content[0].text, 'command failed: exit 1')
+  assert.equal(results[0].data.message.content[0].isError, true)
+})
+
+test('#7 一个 chat 多个 sub_chats：summary runtimeIds 全列出、消息按 sub_chat 分组排序', () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [
+      { id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-a', createdAt: 1 },
+      { id: 'sub-b', chatId: 'chat-a', sessionId: 'runtime-b', createdAt: 2 },
+    ],
+    msgs: [
+      { id: 'a1', chatId: 'chat-a', subChatId: 'sub-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: 'A 问' }] },
+      { id: 'a2', chatId: 'chat-a', subChatId: 'sub-a', sequence: 1, role: 'assistant', createdAt: 1002, parts: [{ type: 'text', text: 'A 答' }] },
+      { id: 'b1', chatId: 'chat-a', subChatId: 'sub-b', sequence: 0, role: 'user', createdAt: 1001, parts: [{ type: 'text', text: 'B 问' }] },
+      { id: 'b2', chatId: 'chat-a', subChatId: 'sub-b', sequence: 1, role: 'assistant', createdAt: 1003, parts: [{ type: 'text', text: 'B 答' }] },
+    ],
+  })
+  try {
+    assert.deepEqual(readQwenDbSummaries(f.path)[0].runtimeIds, ['runtime-a', 'runtime-b'])
+    const msgs = readQwenDb(f.path)[0].messages
+    assert.deepEqual(msgs.map((m) => m.id), ['a1', 'a2', 'b1', 'b2'], '按 sub_chat 分组，不让重数的 sequence 交错')
+  } finally { f.cleanup() }
+})
+
+test('#8 显式扫描目录有效：discoverSessions 指向含 agents.db 的数据目录（如 QwenWorkCN/data）', async () => {
+  const f = makeAgentsDb()
+  try {
+    const dh = makeDiscoveryHost({ fs: { resolve: async (p) => p, stat: async () => null } })
+    const host = memoryHost(withDirs(f.dir, new Map([
+      [f.path, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 }],
+    ])))
+    host.dbSessions = (kind, dbPath) => dh.readSessions(kind, dbPath)
+    const out = await discoverSessions({ path: f.dir, format: 'qwen', host, imports: {}, cache: new Map() })
+    assert.equal(out.total, 1, '显式扫描目录应发现 agents.db 的会话')
+    assert.equal(out.sessions[0].sessionId, 'chat-a')
+  } finally { f.cleanup() }
+})
+
+test('#9 代际去重：两代共存时库已收录的每个 sub_chat 一代转写都不再重复列出', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [
+      { id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-a', createdAt: 1 },
+      { id: 'sub-b', chatId: 'chat-a', sessionId: 'runtime-b', createdAt: 2 },
+    ],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: [{ type: 'text', text: '答' }] },
+    ],
+  })
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-dedupe-'))
+  try {
+    const projects = join(root, '.qwenworkcn', 'projects')
+    mkdirSync(join(projects, 'slug'), { recursive: true })
+    for (const sid of ['runtime-a', 'runtime-b', 'only-gen1']) {
+      writeFileSync(join(projects, 'slug', sid + '.jsonl'), gen1Jsonl(sid, 'q-' + sid))
+    }
+    const dbPath = qwenDefaultDbPaths()[0]
+    const files = new Map([[dbPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 }]])
+    for (const sid of ['runtime-a', 'runtime-b', 'only-gen1']) {
+      files.set(join(projects, 'slug', sid + '.jsonl'), { type: 'file', text: gen1Jsonl(sid, 'q-' + sid), mtimeMs: 1786000002000 })
+    }
+    const host = memoryHost(withDirs(projects, files))
+    const summaries = readQwenDbSummaries(f.path).map((s) => ({
+      id: s.id, title: s.title, directory: s.directory, runtimeIds: s.runtimeIds,
+      createdAt: s.createdAt, lastActiveAt: s.lastActiveAt,
+    }))
+    host.dbSessions = (kind) => (kind === 'qwen' ? summaries : null)
+
+    const out = await discoverSessions({ path: projects, format: 'qwen', host, imports: {}, cache: new Map() })
+    assert.equal(out.total, 1, JSON.stringify(out.sessions.map((s) => s.sessionId)))
+    assert.equal(out.sessions[0].sessionId, 'only-gen1')
+  } finally {
+    f.cleanup()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+

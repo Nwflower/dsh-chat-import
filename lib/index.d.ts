@@ -275,6 +275,10 @@ export interface ImportReport extends DecisionReport {
   /** Cherry Studio 流式快照折叠丢弃的记录条数与内容载荷总字符数（>0 才占键）。 */
   collapsedSnapshots?: number
   collapsedChars?: number
+  /** qwen 二代（agents.db 的 UIMessage parts）：认不出的 part 数（>0 才占键）。 */
+  unknownParts?: number
+  /** qwen 二代：parts 解析失败（非 JSON 数组）而被跳过的消息数（>0 才占键）。 */
+  unparsableParts?: number
   /**
    * Codex Desktop「导入外部 agent 会话」展平信封的还原计数（任一 > 0 才占键）：
    * calls = 还原的 tool-call 数、results = 配上调用的结果数、
@@ -363,6 +367,8 @@ export interface PreviewEntry {
   droppedToolResultBlocks?: number
   collapsedSnapshots?: number
   collapsedChars?: number
+  unknownParts?: number
+  unparsableParts?: number
   detectedFormat?: string
   detectedBy?: 'override' | 'marker' | 'path-hint' | 'content'
   bundle?: boolean
