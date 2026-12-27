@@ -460,7 +460,7 @@
 4. **增量续写**：旧服务级 `append` 保留为第一分支；0.4.0 下若 `ctx.sessions.get(id)` 有活 Session（写租约在它手里），按 `[type, data, opts]` 元组调用 `Session.append` 并 `ctx.sessions.flush(session)`，seq 由宿主按当前日志分配（必须与尾片 seq 对齐，不一致大声拒绝）；没有活 Session 时用 `sessionPersistence.open(id, 'write')` 的 SessionHandle `append` / `flush` / `close`。
 5. **工作区 v3**：唯一主目录读取件 `lib/workspace-ref.mjs` 先认旧 `path` / `cwd`，否则 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`；`workspace-group`、`cwd-map`、`purge`、`session-actions`、`ignore-watch` 全部走它。`knownWorkspacePaths` 同时读 `$DSH_HOME/storages/workspace.json` 的 v3 环境 resources，递归收集 `path` / `cwd`。`ignore-watch` 在 environments 变更时刷新主目录快照。
 6. **投影缓存**：标题提示改读 `ctx.sessionProjections.getProjectionsFromCache`（先 `['title']`，再带 `acceptLowerFormatVersion: true`），旧 `sessionProjectionCache` 保留为回退；`warmProjection` 在 0.4.0 无 `coldSnapshot` 时返回 false，新路径的缓存由宿主 `session/created` / `turn/end` 必写点生成。
-7. **启动监听**：`agent/session-start` 改为 `agent/created`（payload 多 `source`，旧宿主两个事件都有）；`lib/agent-start.mjs` 同时订阅两代并以 Agent 对象 WeakSet 去重，迁移提示与上下文桥接共用它。
+7. **启动监听**：`agent/session-start` 改为 `agent/created`（payload 多 `source`，部分旧宿主两个事件都有）；`lib/agent-start.mjs` 同时订阅两代并以 Agent 对象 WeakSet 去重，迁移提示与上下文桥接共用它。新宿主以 serial 派发 `agent/created`，会等监听器返回的 Promise，因此迁移提示的扫描在后台跑、监听器同步返回；代价是提示可能晚于首轮才进入上下文。
 
 **代价**：两代接口分支并存，测试要同时覆盖旧/新形状（`test/host-040-compat.test.mjs` + 原有用例）。0.4.0 走活 Session 的增量续写由 `Session.append` 生成事件，`time` 是写入当下（旧拼写保留源时间），seq 由宿主分配而非沿用尾片；这牺牲了来源时间戳。`engines.dsh` 覆盖到 `<0.5.0` 是当前验证边界（0.4.0 仍是 alpha.1），0.5 必须重新对照升级指南。
 
