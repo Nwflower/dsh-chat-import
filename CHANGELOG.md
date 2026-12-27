@@ -2,6 +2,20 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [0.27.2] - 2026-12-27
+
+[中文](#cn-0.27.2) | [English](#en-0.27.2)
+
+<h3 id="cn-0.27.2">问题修复</h3>
+
+- **OpenClaw 导入不再丢失工具调用（`format: "openclaw"`）**：会话用 `toolCall` 块记录调用、用消息级 `toolCallId` 记录结果时，此前工具名、参数和输出会全部丢失，只剩对话文字。现在两种写法都能识别，失败标记与时间一并保留，并行调用按 id 配对；原有的 `tool_use` / `tool_result` 写法不受影响。已导入的会话不会自动补回，需要用 `force: true` 重新导入，会另建一份完整副本并保留旧会话。
+
+<h3 id="en-0.27.2">Bug Fixes</h3>
+
+- **OpenClaw import no longer loses tool calls (`format: "openclaw"`)**: for sessions that record calls as `toolCall` blocks and results with a message-level `toolCallId`, tool names, arguments and outputs were all lost and only the prose was imported. Both notations are now recognised, error flags and timestamps are kept, and parallel calls are paired by id; the existing `tool_use` / `tool_result` notation is unaffected. Sessions already imported are not repaired automatically: re-import with `force: true`, which creates a complete new copy and keeps the old session.
+
+**Full Changelog**: [v0.27.1...v0.27.2](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.1...v0.27.2)
+
 ## [0.27.1] - 2026-12-27
 
 [中文](#cn-0.27.1) | [English](#en-0.27.1)
