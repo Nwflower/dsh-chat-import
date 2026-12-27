@@ -11,7 +11,6 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertJoyclawJson } from '../lib/convert/joyclaw.mjs'
-import { convertOpenclawJson } from '../lib/convert/openclaw.mjs'
 import { openclawDisplayNames } from '../lib/convert/openclaw.mjs'
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
 import { joyclawSource } from '../lib/discovery/jsonl.mjs'
@@ -183,13 +182,11 @@ test('openclawDisplayNames: sessions.json 索引（JoyClaw 与 openclaw 共用�
   assert.equal(openclawDisplayNames('{bad').size, 0)
 })
 
-test('local-jsonl 路径提示：JoyClaw 根只走 joyclaw、OpenClaw 根只走 openclaw（词汇不互通）', () => {
+test('local-jsonl 路径提示：JoyClaw 与 OpenClaw 是不同产品，按路径区分', () => {
   const jc = convertLocalJsonl(SIMPLE, { sourcePath: SESS_DIR + SEP + SID + '.jsonl' })
   assert.equal(jc.detectedFormat, 'joyclaw')
   assert.equal(jc.detectedBy, 'path-hint')
   assert.equal(jc.events.find((e) => e.type === 'assistant/message' && e.data?.message?.source?.provider)?.data?.message?.source?.provider, 'joyclaw')
-  // 同一份 pi 形态文件若被误判成 openclaw（Claude 形态），toolCall 块会被整批丢掉——
-  // 用带工具调用的转录证明 joyclaw 路径能配对、openclaw 路径配不上。
   const toolRaw = [
     H('sess-joy-tool'),
     U('u1', null, '读文件'),
@@ -198,10 +195,76 @@ test('local-jsonl 路径提示：JoyClaw 根只走 joyclaw、OpenClaw 根只走 
   ].join('\n') + '\n'
   const jcTool = convertLocalJsonl(toolRaw, { sourcePath: SESS_DIR + SEP + 'x.jsonl' })
   assert.equal(jcTool.events.filter((e) => e.type === 'tool/call').length, 1, 'joyclaw 解析出工具调用')
-  const ocTool = convertOpenclawJson(toolRaw, {})
-  assert.equal(ocTool.events.filter((e) => e.type === 'tool/call').length, 0, '同一 pi 形态文件按 openclaw（Claude 词汇）解析会丢工具调用')
   assert.deepEqual(fileFormatsForPath(SESS_DIR + SEP + SID + '.jsonl'), ['joyclaw'])
   assert.deepEqual(fileFormatsForPath(hostAbs('C:/Users/u/.openclaw/agents/main/sessions/' + SID + '.jsonl')), ['openclaw'])
+})
+
+// ── 审查回归：message_id 尾缀与标题口径一致 ──────────────────────────────────
+
+test('convertJoyclawJson: 剥离 gateway 注入的 [message_id: ...] 尾缀', () => {
+  const out = convertJoyclawJson(SIMPLE, {})
+  const user = out.events.find((e) => e.type === 'user/message' && e.data.source.kind === 'user')
+  assert.equal(user.data.content[0].text, '请检查构建')
+})
+
+test('convertJoyclawJson: sessionIndex 命中钉索引标题；未命中不钉（交给首问回退）；未传索引保留 session_info.name', () => {
+  // 有索引且按会话头 id 命中：钉索引标题，session_info.name 不再覆盖
+  const hit = convertJoyclawJson(SIMPLE, { sessionIndex: new Map([[SID, '索引标题']]) })
+  assert.equal(hit.title, '索引标题')
+  assert.ok(hit.events.some((e) => e.type === 'session/title'), '索引标题钉在 session/title')
+  // 有索引但没命中（空表）：不钉任何标题，交给 DSH 首问回退（面板同口径）
+  const miss = convertJoyclawJson(SIMPLE, { sessionIndex: new Map() })
+  assert.equal(miss.title, undefined, '索引未命中不把 session_info.name 钉成标题')
+  assert.ok(!miss.events.some((e) => e.type === 'session/title'))
+  // 未传索引（直接调用 / local-jsonl）：保留 pi 原生口径，session_info.name 作标题
+  const baseline = convertJoyclawJson(SIMPLE, {})
+  assert.equal(baseline.title, '内置会话名')
+  assert.ok(baseline.events.some((e) => e.type === 'session/title'))
+  // displayName 显式给出（无索引）仍权威
+  assert.equal(convertJoyclawJson(SIMPLE, { displayName: '来自派生' }).title, '来自派生')
+})
+
+test('import_chat joyclaw：stem 与会话头 id 不同时标题按头 id 查索引，与发现层一致', async () => {
+  const tree = {
+    [SESS_DIR]: 'dir',
+    [SESS_DIR + SEP + 'sessions.json']: j({ [SID]: { sessionId: SID, displayName: '索引标题' } }),
+    [SESS_DIR + SEP + 'different-stem.jsonl']: SIMPLE,
+  }
+  const { ctx, persistence } = makeCtx(tree)
+  apply(ctx)
+  const result = await chatDef(ctx, 'joyclaw').execute({ path: SESS_DIR + SEP + 'different-stem.jsonl' })
+  assert.equal(result.status, 'imported')
+  const pinned = persistence.sessions.get(result.sessionId).events.find((e) => e.type === 'session/title')
+  assert.match(pinned && pinned.data.title, /索引标题/)
+})
+
+test('import_chat joyclaw：索引无标题但 session_info.name 有值时与发现层口径一致（首条提问）', async () => {
+  const tree = {
+    [SESS_DIR]: 'dir',
+    [SESS_DIR + SEP + 'sessions.json']: '{}',
+    [SESS_DIR + SEP + SID + '.jsonl']: SIMPLE,
+  }
+  const { ctx, persistence } = makeCtx(tree)
+  apply(ctx)
+  const result = await chatDef(ctx, 'joyclaw').execute({ path: SESS_DIR + SEP + SID + '.jsonl' })
+  assert.equal(result.status, 'imported')
+  const pinned = persistence.sessions.get(result.sessionId).events.find((e) => e.type === 'session/title')
+  assert.match(pinned && pinned.data.title, /请检查构建/)
+  assert.doesNotMatch(pinned && pinned.data.title, /内置会话名/, '内部 session_info.name 不钉标题')
+})
+
+test('import_chat joyclaw：sessions.json 缺失时标题同口径回退首条提问（不钉 session_info.name）', async () => {
+  const tree = {
+    [SESS_DIR]: 'dir',
+    [SESS_DIR + SEP + SID + '.jsonl']: SIMPLE,
+  }
+  const { ctx, persistence } = makeCtx(tree)
+  apply(ctx)
+  const result = await chatDef(ctx, 'joyclaw').execute({ path: SESS_DIR + SEP + SID + '.jsonl' })
+  assert.equal(result.status, 'imported')
+  const pinned = persistence.sessions.get(result.sessionId).events.find((e) => e.type === 'session/title')
+  assert.match(pinned && pinned.data.title, /请检查构建/)
+  assert.doesNotMatch(pinned && pinned.data.title, /内置会话名/)
 })
 
 test('发现层：默认根、路径独占、目录扫描只读 JoyClaw 转录且标题取 sessions.json', async () => {
@@ -230,6 +293,17 @@ test('发现层：默认根、路径独占、目录扫描只读 JoyClaw 转录�
   assert.equal(found.sessions[0].cwd, CWD)
   const ocFound = await discoverSessions({ path: hostAbs('C:/Users/u/.openclaw/agents'), format: 'openclaw', host })
   assert.equal(ocFound.sessions.length, 1, 'openclaw 扫描器只认非 JoyClaw 根（互不误吞）')
+})
+
+test('发现层：索引无标题时首问回退标题与导入同口径（剥离 [message_id: ...] 尾缀）', async () => {
+  const raw = new Map([
+    [SESS_DIR + SEP + SID + '.jsonl', { type: 'file', text: SIMPLE }],
+    [SESS_DIR + SEP + 'sessions.json', { type: 'file', text: '{}' }],
+  ])
+  const host = memoryHost(withDirs(ROOT, raw))
+  const found = await discoverSessions({ path: ROOT, format: 'joyclaw', host })
+  assert.equal(found.sessions.length, 1)
+  assert.equal(found.sessions[0].title, '请检查构建', '面板回退标题剥掉 gateway 尾缀，与导入侧一致')
 })
 
 test('import_chat 工具层集成：joyclaw 单文件与目录批量导入、schema 校验、displayName 派生', async () => {
