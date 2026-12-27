@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertAutoclawJson, autoclawUserDataDirs, AUTOCLAW_DB_NAME, AUTOCLAW_CHANNEL_DIRS } from '../lib/convert/autoclaw.mjs'
+import { joinForPlatform } from '../lib/convert/util.mjs'
 import { readAutoclawDb, readAutoclawDbSummaries, autoclawDbTargets } from '../lib/sources/autoclaw.mjs'
 import { autoclawSource } from '../lib/discovery/sqlite.mjs'
 import { discoverSessions, clearScanCache, clearInflightScans, defaultRoots, FORMATS } from '../lib/discovery.mjs'
@@ -292,13 +293,13 @@ test('convertAutoclawJson：非 AutoClaw 输入 / 0 轮会话 → skipResult，�
 
 test('autoclawUserDataDirs：三平台路径与主渠道目录（不读 process.env，可按目标平台断言）', () => {
   const win = autoclawUserDataDirs('C:\\Users\\u', { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'win32')
-  assert.deepEqual(win, AUTOCLAW_CHANNEL_DIRS.map((d) => join('C:\\Users\\u\\AppData\\Roaming', d)))
+  assert.deepEqual(win, AUTOCLAW_CHANNEL_DIRS.map((d) => joinForPlatform('win32', 'C:\\Users\\u\\AppData\\Roaming', d)))
   assert.equal(autoclawUserDataDirs('C:\\Users\\u', {}, 'win32').length, 0, '缺 APPDATA 不拼相对路径')
   const mac = autoclawUserDataDirs('/Users/u', {}, 'darwin')
-  assert.equal(mac[0], join('/Users/u', 'Library', 'Application Support', 'AutoClaw').split('\\').join('/'))
+  assert.equal(mac[0], joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'AutoClaw'))
   const linux = autoclawUserDataDirs('/home/u', {}, 'linux')
-  assert.equal(linux[0], join('/home/u', '.config', 'AutoClaw').split('\\').join('/'))
-  assert.equal(autoclawUserDataDirs('/home/u', { XDG_CONFIG_HOME: '/opt/cfg' }, 'linux')[0], join('/opt/cfg', 'AutoClaw').split('\\').join('/'))
+  assert.equal(linux[0], joinForPlatform('linux', '/home/u', '.config', 'AutoClaw'))
+  assert.equal(autoclawUserDataDirs('/home/u', { XDG_CONFIG_HOME: '/opt/cfg' }, 'linux')[0], joinForPlatform('linux', '/opt/cfg', 'AutoClaw'))
   assert.equal(defaultRoots({ home: 'C:\\Users\\u', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' } }).autoclaw.length, 3)
 })
 
