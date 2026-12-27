@@ -2,17 +2,57 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
-## [Unreleased]
+## [0.27.3] - 2026-12-27
 
-[中文](#cn-unreleased) | [English](#en-unreleased)
+[中文](#cn-0.27.3) | [English](#en-0.27.3)
 
-<h3 id="cn-unreleased">新增功能</h3>
+<h3 id="cn-0.27.3">问题修复</h3>
 
-- **新增 JoyClaw 会话导入（`format: "joyclaw"`）**：JoyClaw 0.2.1 内置 OpenClaw 运行时，将 `OPENCLAW_STATE_DIR` 指向 `%APPDATA%/JoyClaw/state`，会话转录落在 `state/agents/<agentId>/sessions/*.jsonl` 并配同目录 `sessions.json` 标题索引。OpenClaw 的会话持久化由 `@mariozechner/pi-coding-agent` 的 SessionManager 负责，因此转录实际是 **pi 家族 v3** 形态（`parentId` 树、`toolCall` 块、`toolResult` 角色条目、`compaction` 检查点），与 `~/.openclaw` 的 Claude 形态词汇不同；转换器复用仓库既有 pi-family 引擎并只声明 JoyClaw 身份与标题优先级，不复制解析实现。发现层按 `JoyClaw/state/agents` 路径签名独占识别，避免与 `~/.openclaw` 混淆；支持单文件 / 目录批量、标题索引、文本与思考、工具调用与结果配对、原生压缩检查点（`fullHistory` 契约）、工作目录与畸形行计数上报。
+- **重新导入不再误建副本**：源文件变了、但其中某个会话没有变化时，导入记录会丢失该会话的续写基准，等它下次有新对话时，本该续写却另建一份副本（`reimported.reason: 'baseline-missing'`）；被取代的旧副本也会从记录里消失，无法再撤回或清理。一个数据库存放多个会话的来源最容易遇到。现在两者都会保留。基准已经丢失的会话，下次有新对话时仍会再建一份副本，之后恢复续写。
+- **豆包重新导入不再漏掉或重复对话（`format: "doubao"`）**：豆包只在本地缓存每段对话最近的一部分，此前按轮数判断新增，缓存窗口移动后会漏掉新的轮次，或把旧的轮次再追加一遍。现在按时间判断，只续写比上次更新的轮次；缓存里补回的更早轮次无法插入已有会话，结果用新增字段 `olderTurnsSkipped` 上报数量。旧的豆包会话首次变化时会另建一份副本；已经写乱的会话需要用 `force: true` 重新导入。
+- **豆包新消息写入已有日志文件时能被识别**：此前会被当成源未变化而跳过。
+- **豆包支持导入数据根目录**：`path` 可以是 `User Data`、某个 profile 或 `IndexedDB` 目录，此前只有具体的库目录能导入，其余会报错。多个 profile 会逐个导入并汇总，单个库读取失败不影响其余。
 
-<h3 id="en-unreleased">New Features</h3>
+<h3 id="en-0.27.3">Bug Fixes</h3>
 
-- **JoyClaw session import (`format: "joyclaw"`)**: JoyClaw 0.2.1 bundles the OpenClaw runtime with `OPENCLAW_STATE_DIR` set to `%APPDATA%/JoyClaw/state`, writing transcript JSONL files under `state/agents/<agentId>/sessions/` with a sibling `sessions.json` title index. OpenClaw delegates transcript persistence to `@mariozechner/pi-coding-agent`'s SessionManager, so the on-disk format is **pi-family v3** (`parentId` tree, `toolCall` blocks, `toolResult` role entries, `compaction` checkpoints) — a different vocabulary from the Claude-style `~/.openclaw` transcripts. The converter reuses the existing pi-family engine with only JoyClaw's identity and title precedence declared, without copying parsing logic. The discovery descriptor claims the `JoyClaw/state/agents` path exclusively so the two products cannot be confused; single-file and directory imports, title index, prose and reasoning, tool call/result pairing, native compaction checkpoints (`fullHistory` contract), working directories and malformed-line reporting are supported.
+- **Re-importing no longer creates unwanted copies**: when a source file changed but one of its sessions did not, the import record lost that session's append baseline. The next time the session had new turns, a separate copy was created instead of appending (`reimported.reason: 'baseline-missing'`), and superseded copies disappeared from the record, so they could no longer be retracted or cleaned up. Sources that keep many sessions in one database were the most exposed. Both are now kept. A session whose baseline is already lost still gets one more copy the next time it has new turns, then appends normally.
+- **Doubao re-import no longer misses or repeats turns (`format: "doubao"`)**: Doubao caches only a recent window of each conversation locally. New turns used to be detected by count, so when the window moved, new turns were missed or old ones were appended again. They are now detected by time and only turns newer than the last import are appended. Older turns that reappear in the cache cannot be inserted into an existing session, and the new `olderTurnsSkipped` field reports how many there are. An existing Doubao session gets one new copy the first time it changes; sessions that were already scrambled need a re-import with `force: true`.
+- **New Doubao messages written to an existing log file are detected**: they used to be skipped as an unchanged source.
+- **Doubao data root directories can be imported**: `path` may be the `User Data` root, a profile, or an `IndexedDB` directory. Previously only the database directory itself worked and the others failed. Multiple profiles are imported one by one and summarised together, and one unreadable database does not affect the rest.
+
+**Full Changelog**: [v0.27.2...v0.27.3](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.2...v0.27.3)
+
+## [0.27.2] - 2026-12-27
+
+[中文](#cn-0.27.2) | [English](#en-0.27.2)
+
+<h3 id="cn-0.27.2">问题修复</h3>
+
+- **OpenClaw 导入不再丢失工具调用（`format: "openclaw"`）**：会话用 `toolCall` 块记录调用、用消息级 `toolCallId` 记录结果时，此前工具名、参数和输出会全部丢失，只剩对话文字。现在两种写法都能识别，失败标记与时间一并保留，并行调用按 id 配对；原有的 `tool_use` / `tool_result` 写法不受影响。已导入的会话不会自动补回，需要用 `force: true` 重新导入，会另建一份完整副本并保留旧会话。
+
+<h3 id="en-0.27.2">Bug Fixes</h3>
+
+- **OpenClaw import no longer loses tool calls (`format: "openclaw"`)**: for sessions that record calls as `toolCall` blocks and results with a message-level `toolCallId`, tool names, arguments and outputs were all lost and only the prose was imported. Both notations are now recognised, error flags and timestamps are kept, and parallel calls are paired by id; the existing `tool_use` / `tool_result` notation is unaffected. Sessions already imported are not repaired automatically: re-import with `force: true`, which creates a complete new copy and keeps the old session.
+
+**Full Changelog**: [v0.27.1...v0.27.2](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.1...v0.27.2)
+
+## [0.27.1] - 2026-12-27
+
+[中文](#cn-0.27.1) | [English](#en-0.27.1)
+
+<h3 id="cn-0.27.1">问题修复</h3>
+
+- **新会话迁移提示不再扫描家目录与超大目录树**：0.27.0 起，工作区是家目录时，新建或重新打开会话都会用全部来源格式递归扫描整个家目录，可能耗尽宿主进程的堆内存并使其反复崩溃。现在工作区是家目录或其上级、或其中文件与目录超过 10,000 个（依赖 / 构建目录不计）时，不扫描也不提示；`/import` 与面板不受影响。本机合成的 1.2 万个文件的工作区，会话启动时的处理从 3.5 秒降到 39 毫秒。
+- **迁移提示的扫描不再拖住会话**：扫描改在后台进行。此前宿主要等扫描结束才放会话进入空闲，期间新消息只排队不执行。提示因此可能在首轮之后才进入模型上下文。
+- **没有历史的工作区不再每次重扫**：扫描后没有发现聊天历史的工作区，24 小时内不再重扫；有扫描目标失败时不记录，下个会话重试。
+
+<h3 id="en-0.27.1">Bug Fixes</h3>
+
+- **The new-session migration hint no longer scans the home directory or very large trees**: since 0.27.0, creating or reopening a session whose workspace is the home directory scanned the whole home directory with every source format, which could exhaust the host process heap and crash it repeatedly. There is now no scan and no hint when the workspace is the home directory or one of its parents, or holds more than 10,000 files and folders (dependency and build folders not counted); `/import` and the panel are unaffected. On a synthetic 12,000-file workspace, the work done at session start dropped from 3.5 s to 39 ms.
+- **The migration hint scan no longer holds up the session**: the scan now runs in the background. The host used to wait for it before letting the session go idle, so new messages were queued but not run. The hint may therefore reach the model only after the first turn.
+- **Workspaces with no history are no longer rescanned every time**: a workspace where no chat history was found is not scanned again for 24 hours. If any scan target failed, nothing is recorded and the next session retries.
+
+**Full Changelog**: [v0.27.0...v0.27.1](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.0...v0.27.1)
 
 ## [0.27.0] - 2026-12-25
 
