@@ -6,7 +6,7 @@
 // （首导 / 幂等重导 / sessionIds 选择性补导 / 预览零副作用）与输出 schema 校验。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
@@ -367,20 +367,14 @@ function writeTodayDbMessages(dir, messages, { file = '000001.log' } = {}) {
   }
 }
 
+// 原地重写同一个 .log（不删除不新建）：追加内容只改文件大小/mtime，目录 mtime 不变
+// （真实 LevelDB 往活跃 .log 追加就是这个形状）——与 test/moving-window.test.mjs 同法。
+function appendTodayTurnsInPlace(dir, orders) {
+  writeFakeTodayDb(dir, { messages: todayTurns(orders), segment: null })
+}
+
 // 每次改写库目录里的 .log（换文件名模拟 LevelDB 轮换，也测试内容签名）
-function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], appendToLog = false, messages = null } = {}) {
-  if (appendToLog && existsSync(join(dir, file))) {
-    const body = readFileSync(join(dir, file))
-    const batch = Buffer.concat([
-      Buffer.alloc(8),
-      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(1); return b })(),
-      Buffer.from([1]),
-      dataRecordKey(6, 1, 'msg-extra-' + Date.now()),
-      Buffer.from([0x30]), // V8 null（追加一条无害记录，只为让 .log 文件与被追加的内容签名变化）
-    ])
-    writeFileSync(join(dir, file), Buffer.concat([body, Buffer.from([1]), batch.subarray(11)]))
-    return
-  }
+function rewriteTodayDb(dir, orders, { file = '000001.log', extraMessages = [], messages = null } = {}) {
   writeTodayDbMessages(dir, messages ?? [...todayTurns(orders), ...extraMessages], { file })
 }
 
@@ -427,6 +421,10 @@ test('import today：往上翻补回更早的轮不重复追加，上报 olderTu
     assert.equal(both.results[0].appendedTurns, 1)
     assert.equal(both.results[0].olderTurnsSkipped, 2)
     assert.deepEqual(prompts()[0], 'Q3,Q4,Q5')
+    // force：另铸一份完整副本（含被跳过的更早轮），原会话保留
+    const forced = await run({ force: true })
+    assert.equal(forced.results[0].olderTurnsSkipped, undefined)
+    assert.equal(prompts().includes('Q1,Q2,Q3,Q4,Q5'), true, 'force 副本包含完整轮次')
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
@@ -451,17 +449,22 @@ test('import today：缓存窗口滑动后轮数不变也能续写新轮；旧�
   }
 })
 
-test('import today：往已有 .log 追加内容时目录 stat 不变仍可发现内容变化', async () => {
+test('import today：往已有 .log 追加新轮时目录 stat 不变也能续写（contentSignature 生效）', async () => {
   const { root, prevHome, dbDir, run, prompts } = setupTodayWindow([1])
   try {
     assert.equal((await run()).imported, 1)
     assert.equal((await run()).alreadyImported, 1)
     const before = statSync(dbDir).mtimeMs
-    rewriteTodayDb(dbDir, [1, 2], { file: '000001.log', appendToLog: true })
+    // 原地重写同一个 000001.log 追加第 2 轮：目录 mtime 不变（真实 LevelDB 往活跃 .log
+    // 追加就是这个形状），只有文件签名能看出变化——与 test/moving-window.test.mjs 同口径
+    appendTodayTurnsInPlace(dbDir, [1, 2])
     assert.equal(statSync(dbDir).mtimeMs, before, '夹具前提：目录 mtime 没变')
-    // 目录 stat 不变，但 .log 内追加了记录 → 内容签名变化，触发重新读取（而不是短路径跳过）
+    const grew = await run()
+    assert.equal(grew.appended, 1, '追加的新轮必须被发现并续写（不是短路径跳过）')
+    assert.equal(grew.results[0].appendedTurns, 1)
+    assert.deepEqual(prompts(), ['Q1,Q2'])
+    // 内容没变时仍走短路径
     assert.equal((await run()).alreadyImported, 1)
-    assert.deepEqual(prompts(), ['Q1'])
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
