@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { convertQwenChatJson, MAX_IMAGE_FILE_BYTES } from '../lib/convert/qwen.mjs'
 import { validateSessionEvents } from '../lib/convert/index.mjs'
 import {
-  qwenDefaultDbPaths, readQwenDb, readQwenDbSummaries, qwenImageResolver,
+  qwenDefaultDbPaths, readQwenDb, readQwenDbSummaries, qwenImageResolver, importQwenDbDirectory,
 } from '../lib/sources/qwen.mjs'
 import { makeDiscoveryHost } from '../lib/discovery-host.mjs'
 import { SOURCES, defaultRoots, fileFormatsForPath } from '../lib/discovery/registry.mjs'
@@ -23,6 +23,7 @@ import { hostAbs } from './_support/host-path.mjs'
 import { isMultiSessionFormat } from '../lib/toolkit.mjs'
 import { loadImports, resolveRegistryDir } from '../lib/imports.mjs'
 import { loadIgnores } from '../lib/ignore.mjs'
+import { renderImportText } from '../lib/tools/import-render.mjs'
 import { invokeImportRoute } from './_support/index-fixtures.mjs'
 
 beforeEach(() => {
@@ -584,3 +585,49 @@ test('#9 代际去重：两代共存时库已收录的每个 sub_chat 一代转�
   }
 })
 
+
+// ── 审计回归：降级计数进人类可读文案 / 坏库大声报错 / 指纹键不重复 ──────────────
+
+test('审计回归：unknownParts / unparsableParts 进 import 结果的可读文案', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [{ id: 'sub-a', chatId: 'chat-a', sessionId: 'uuid-a' }],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: 'not-json' },
+      { id: 'm3', chatId: 'chat-a', sequence: 2, role: 'assistant', createdAt: 3000, parts: [{ type: 'text', text: '答' }, { type: 'mystery' }] },
+    ],
+  })
+  try {
+    const { ctx } = makeCtx({})
+    apply(ctx)
+    const def = chatDef(ctx, 'qwen')
+    // 预览路径：逐条明细带 detailsNote → 两个计数必须出现在人话里
+    const preview = await def.execute({ path: f.path, preview: true })
+    const previewText = renderImportText(preview, { sourceLabel: 'Qwen Work' })
+    assert.match(previewText, /未知 part/, '未知 part 计数要在文案里说出来')
+    assert.match(previewText, /parts 解析失败/, 'parts 解析失败计数要在文案里说出来')
+    // 单文件（.jsonl）路径：detailsNote 直接进结果文案
+    const single = renderImportText({ mode: 'single', status: 'imported', sessionId: 'x', unknownParts: 2, unparsableParts: 1 }, { sourceLabel: 'Qwen Work' })
+    assert.match(single, /未知 part 2 个/)
+    assert.match(single, /parts 解析失败的消息 1 条/)
+  } finally { f.cleanup() }
+})
+
+test('审计回归：目录里的 agents.db 存在但不是千问库 → 大声报错，不静默退到一代 JSONL', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-baddb-'))
+  const dbPath = join(root, 'agents.db')
+  // 不是 SQLite、也不是千问 schema：必须报错，不能当成「0 个会话」
+  writeFileSync(dbPath, 'not a sqlite file')
+  try {
+    const { ctx } = makeCtx({})
+    apply(ctx)
+    await assert.rejects(
+      () => importQwenDbDirectory(ctx, { displayPath: root }, {}),
+      (err) => /qwen db 不可用/.test(err.message),
+      '坏库必须大声报错',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
