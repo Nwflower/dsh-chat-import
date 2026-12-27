@@ -215,6 +215,8 @@ export interface DecisionReport {
   appendedEvents?: number
   /** 源已增长但读不到 DSH 侧日志长度 → 不续写也不复制，跳过。 */
   appendedSkipped?: string
+  /** 源里补回了更早的轮（只缓存最近一段的来源，如 doubao），无法插进已有会话的轮数；需要完整副本用 force。 */
+  olderTurnsSkipped?: number
   sourceShrunk?: boolean
   /** DSH 侧会话日志比上次落盘的基线短（被外部截短）→ 不写、跳过。 */
   storedShrunk?: boolean
