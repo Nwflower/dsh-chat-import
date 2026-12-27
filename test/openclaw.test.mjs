@@ -72,6 +72,57 @@ test('convertOpenclawJson: tool_use block + toolResult → tool/result 配对（
   assertMessageOrderLegal(out.events)
 })
 
+// OpenClaw 的会话由 pi 的 SessionManager 落盘：调用是 toolCall 块（arguments 对象），结果的
+// toolCallId / isError 在消息上、正文是普通内容块。
+const piLines = (...messages) => [
+  { type: 'session', version: 3, id: 'sess-pi', timestamp: '2026-03-06T10:00:00Z', cwd: '/home/dev/proj' },
+  ...messages.map((message, i) => ({
+    type: 'message', id: 'e' + i, parentId: i ? 'e' + (i - 1) : null, timestamp: '2026-03-06T10:0' + (i + 1) + ':00Z', message,
+  })),
+].map((r) => JSON.stringify(r)).join('\n')
+
+test('convertOpenclawJson: toolCall 块 + 消息级 toolCallId → 参数、输出、失败标记与时间都保留', () => {
+  const out = convertOpenclawJson(piLines(
+    { role: 'user', content: [{ type: 'text', text: '看看目录\n[message_id: m1]' }] },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '先列目录' }, { type: 'toolCall', id: 'c1', name: 'exec', arguments: { command: 'ls' } }] },
+    { role: 'toolResult', toolCallId: 'c1', toolName: 'exec', content: [{ type: 'text', text: 'no such dir' }], isError: true },
+    { role: 'assistant', content: [{ type: 'text', text: '目录不存在' }] },
+  ), {})
+  assert.equal(out.turns[0].prompt, '看看目录')
+  assert.equal(out.toolCalls, 1)
+  assert.equal(out.droppedToolResults, 0)
+  const call = out.events.find((e) => e.type === 'tool/call')
+  assert.equal(call.data.name, 'exec')
+  assert.equal(call.data.arguments, '{"command":"ls"}')
+  const result = out.events.find((e) => e.type === 'tool/result')
+  assert.equal(result.data.message.content[0].content[0].text, 'no such dir')
+  assert.equal(result.data.message.content[0].isError, true)
+  assert.equal(result.time, Date.parse('2026-03-06T10:03:00Z'))
+  assertToolPairing(out.events)
+  assertMessageOrderLegal(out.events)
+})
+
+test('convertOpenclawJson: 消息级 toolCallId 按 id 配对（并行乱序、与 tool_use 块混用），空输出不错配，未知 id 计孤儿', () => {
+  const out = convertOpenclawJson(piLines(
+    { role: 'user', content: '并行' },
+    { role: 'assistant', content: [
+      { type: 'toolCall', id: 'c1', name: 'a', arguments: '{"raw":1}' },
+      { type: 'tool_use', id: 'c2', name: 'b', input: {} },
+      { type: 'toolCall', id: 'c3', name: 'c' },
+    ] },
+    { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'out-1' }] },
+    { role: 'toolResult', toolCallId: 'c3', content: [] },
+    { role: 'toolResult', toolCallId: 'c2', content: 'out-2' },
+    { role: 'toolResult', toolCallId: 'ghost', content: [{ type: 'text', text: 'x' }] },
+  ), {})
+  assert.deepEqual(out.events.filter((e) => e.type === 'tool/call').map((e) => e.data.arguments), ['{"raw":1}', '{}', '{}'])
+  const texts = Object.fromEntries(out.events.filter((e) => e.type === 'tool/result')
+    .map((e) => e.data.message.content[0]).map((b) => [b.toolCallId, b.content.map((c) => c.text).join('')]))
+  assert.deepEqual(texts, { c1: 'out-1', c2: 'out-2', c3: '' })
+  assert.equal(out.droppedToolResults, 1)
+  assertToolPairing(out.events)
+})
+
 test('convertOpenclawJson: toolResult 纯文本无 id → 回填最近未配对调用（剥 message_id 尾缀）', () => {
   const raw = [
     '{"type":"message","message":{"role":"user","content":"查一下"},"timestamp":"2026-03-06T10:01:00Z"}',

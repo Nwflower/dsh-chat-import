@@ -149,6 +149,36 @@ function makeAutoclawDb(dir, sessions, { folders = [], extraAccounts = 0 } = {})
   return dbPath
 }
 
+// 极简合成会话：只放要验证的条目（entry 默认 runId=RUN）。
+function minimalSession(entries, { status = 'completed', id = SID, runId = RUN, title = '合成极简会话' } = {}) {
+  return { id, title, cwd: CWD, createdAt: ISO(T0), runs: [{ runId, status }], entries }
+}
+
+// 把 syntheticSession 换一套 id/runId（一库多会话 / 双库夹具用；entryId 带 run 前缀）。
+function secondSession(id = SID2, runId = RUN2) {
+  const s = syntheticSession()
+  s.id = id
+  s.title = '账户库合成会话'
+  s.runs = [{ runId, status: 'completed' }]
+  s.entries = s.entries.map((e) => ({
+    ...e,
+    runId,
+    entryId: typeof e.entryId === 'string' ? e.entryId.replace(RUN, runId) : e.entryId,
+  }))
+  return s
+}
+
+// import_chat 工具入口导入单个合成会话库（假宿主 + 真实临时库），返回结果与落盘会话。
+async function importMinimalSession(session) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-import-'))
+  const dbPath = makeAutoclawDb(dir, [session])
+  const { ctx, persistence } = makeCtx({}, { real: true })
+  apply(ctx)
+  const def = chatDef(ctx, 'autoclaw')
+  const value = await def.execute({ path: dbPath })
+  return { value, def, persistence, saved: persistence.sessions.get('import-' + session.id) }
+}
+
 // ── 1. 转换器单测 ──────────────────────────────────────────────────────────
 
 test('convertAutoclawJson：折叠三类物化投影，正文/思考/工具调用与结果/用量/时间不重不漏', () => {
@@ -222,7 +252,8 @@ test('convertAutoclawJson：工具状态 error → isError；input 非对象 / �
   assert.equal(res.data.message.content[0].isError, true)
   assertEnvelopeHygiene(out.events)
 
-  // 缺 id 的调用给稳定兜底 id；空 id 的 tool_result 配不上任何调用 → 计 orphanResults（不挂错步）
+  // 缺 id 的调用给稳定兜底 id；空 id 的 tool_result 配不上任何调用 → 计 orphanResults（不挂错步）；
+  // 缺 id 的 tool_call 投影无法确认与 assistant 调用同内容 → 按逐条匹配口径保留为独立调用
   const s2 = syntheticSession()
   s2.entries[4].data.toolCalls[0].id = ''
   s2.entries[4].data.toolCalls[0].input = 'raw-arg'
@@ -234,8 +265,8 @@ test('convertAutoclawJson：工具状态 error → isError；input 非对象 / �
   assert.equal(call.data.callId, 'autoclaw-1')
   assert.equal(call.data.arguments, 'raw-arg')
   assert.equal(out2.orphanResults, 1, '空 toolCallId 配不上 → 计孤儿，不静默挂最近步')
-  assert.equal(out2.toolCalls, 1)
-  assert.equal(out2.events.filter((e) => e.type === 'tool/result').length, 1)
+  assert.equal(out2.toolCalls, 2, '缺 id 的 tool_call 投影无法确认同内容 → 不折叠、保留为独立调用')
+  assert.equal(out2.events.filter((e) => e.type === 'tool/result').length, 2)
   assertEnvelopeHygiene(out2.events)
 })
 
@@ -497,4 +528,108 @@ test('autoclawDbTargets：userData 根下 legacy 与多账户库一并枚举（�
   assert.equal(targets.length, 2)
   assert.ok(targets[0].displayPath.startsWith(legacy))
   assert.ok(targets[1].displayPath.startsWith(acc))
+})
+
+// ── 4. 审查回归：投影逐条确认才折叠 / 中断不丢内容 / 只写 data.text 的 assistant / 共存布局发现 ──
+
+test('import_chat autoclaw：中断轮只有 reasoning 投影（assistant 未落盘）→ 保留思考正文，不计折叠', async () => {
+  const s = minimalSession([
+    entry(1, 'request', { text: '帮我分析合成项目', effectivePrompt: '帮我分析合成项目' }, { entryId: `${RUN}:request` }),
+    entry(2, 'reasoning', { text: '这一轮的思考正文不能丢', startedAt: ISO(T0 + 2000) }, { entryId: `${RUN}:reasoning:1` }),
+  ], { status: 'stopped' })
+  const { value, saved } = await importMinimalSession(s)
+  assert.equal(value.imported, 1)
+  const assistant = saved.events.find((e) => e.type === 'assistant/message')
+  assert.ok(assistant, '未折叠的 reasoning 投影仍产出 assistant 消息')
+  assert.ok(
+    assistant.data.message.content.some((b) => b.type === 'reasoning' && b.text === '这一轮的思考正文不能丢'),
+    'reasoning 正文保留在事件里',
+  )
+  const res = value.results[0]
+  assert.equal(res.collapsedProjections === undefined || res.collapsedProjections === 0, true, '未折叠不得计入 collapsedProjections')
+  assertEnvelopeHygiene(saved.events)
+})
+
+test('import_chat autoclaw：中断轮只有 tool_call + tool_result（assistant 未落盘）→ 命令与输出都保留', async () => {
+  const s = minimalSession([
+    entry(1, 'request', { text: '跑个合成命令', effectivePrompt: '跑个合成命令' }, { entryId: `${RUN}:request` }),
+    entry(2, 'tool_call', { toolCallId: 'call_stop_1', toolName: 'exec', input: { command: 'echo synthetic-output' } }, { entryId: `${RUN}:tool_call:call_stop_1` }),
+    entry(3, 'tool_result', { toolCallId: 'call_stop_1', toolName: 'exec', content: 'synthetic-output', status: 'success', error: null }, { entryId: `${RUN}:tool_result:call_stop_1` }),
+  ], { status: 'stopped' })
+  const { value, saved } = await importMinimalSession(s)
+  assert.equal(value.imported, 1)
+  const call = saved.events.find((e) => e.type === 'tool/call')
+  assert.equal(call.data.callId, 'call_stop_1')
+  assert.equal(call.data.name, 'exec')
+  assert.equal(call.data.arguments, JSON.stringify({ command: 'echo synthetic-output' }))
+  const result = saved.events.find((e) => e.type === 'tool/result')
+  assert.equal(result.data.message.content[0].toolCallId, 'call_stop_1')
+  assert.equal(result.data.message.content[0].content[0].text, 'synthetic-output')
+  const res = value.results[0]
+  assert.equal(res.collapsedProjections === undefined || res.collapsedProjections === 0, true, '未折叠不得计入 collapsedProjections')
+  assert.equal(res.orphanResults === undefined || res.orphanResults === 0, true, '保留调用后结果应配对成功，不计 orphanResults')
+  assertEnvelopeHygiene(saved.events)
+})
+
+test('import_chat autoclaw：assistant 只有 reasoning 后接 answer → 答复正文补回，不计折叠', async () => {
+  const s = minimalSession([
+    entry(1, 'request', { text: '给个结论', effectivePrompt: '给个结论' }, { entryId: `${RUN}:request` }),
+    entry(2, 'assistant', {
+      text: '',
+      content: [{ type: 'reasoning', text: '先推理一下', signature: 'sig-a' }],
+      toolCalls: [], model: { model: 'zai_glm-5.3-flash' }, finishReason: 'stop',
+    }, { entryId: `${RUN}:model:step-1:attempt:0:assistant` }),
+    entry(3, 'answer', { text: '这是唯一出现在 answer 里的答复正文', finishReason: 'stop', model: { model: 'zai_glm-5.3-flash' } }, { entryId: `${RUN}:answer` }),
+  ])
+  const { value, saved } = await importMinimalSession(s)
+  assert.equal(value.imported, 1)
+  const assistant = saved.events.find((e) => e.type === 'assistant/message')
+  assert.ok(assistant.data.message.content.some((b) => b.type === 'reasoning' && b.text === '先推理一下'))
+  assert.ok(
+    assistant.data.message.content.some((b) => b.type === 'text' && b.text === '这是唯一出现在 answer 里的答复正文'),
+    'answer 正文补回',
+  )
+  const res = value.results[0]
+  assert.equal(res.collapsedProjections === undefined || res.collapsedProjections === 0, true, '未折叠不得计入 collapsedProjections')
+  assertEnvelopeHygiene(saved.events)
+})
+
+test('import_chat autoclaw：assistant 只有 data.text（无 content）→ 正文回退，不落空步骤', async () => {
+  const s = minimalSession([
+    entry(1, 'request', { text: '纯文本提问', effectivePrompt: '纯文本提问' }, { entryId: `${RUN}:request` }),
+    entry(2, 'assistant', { text: '只有 data.text 的答复正文', toolCalls: [], model: { model: 'zai_glm-5.3-flash' }, finishReason: 'stop' }, { entryId: `${RUN}:model:step-1:attempt:0:assistant` }),
+  ])
+  const { value, saved } = await importMinimalSession(s)
+  assert.equal(value.imported, 1)
+  const assistant = saved.events.find((e) => e.type === 'assistant/message')
+  assert.ok(
+    assistant.data.message.content.some((b) => b.type === 'text' && b.text === '只有 data.text 的答复正文'),
+    'data.text 回退成正文块',
+  )
+  assertEnvelopeHygiene(saved.events)
+})
+
+test('autoclaw 发现层：旧布局 runtime 与 accounts 并存时两边会话都列出，与导入同一枚举', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-coexist-'))
+  const legacy = join(root, 'runtime')
+  const acc = join(root, 'accounts', 'acc1', 'runtime')
+  mkdirSync(legacy, { recursive: true })
+  mkdirSync(acc, { recursive: true })
+  makeAutoclawDb(legacy, [syntheticSession()])
+  makeAutoclawDb(acc, [secondSession()])
+  const host = diskHost({ readSessions: (kind, p) => kind === 'autoclaw' ? readAutoclawDbSummaries(p) : null })
+
+  const { sessions, total, warnings } = await discoverSessions({ path: root, format: 'autoclaw', host, imports: {} })
+  assert.equal(warnings.length, 0)
+  assert.equal(total, 2, '旧布局与账户库并存时两边都发现')
+  assert.deepEqual(sessions.map((s) => s.sessionId).sort(), [SID, SID2].sort())
+  assert.ok(sessions.some((s) => s.sourcePath.endsWith(join('runtime', AUTOCLAW_DB_NAME)) && !s.sourcePath.includes('accounts')))
+  assert.ok(sessions.some((s) => s.sourcePath.endsWith(join('accounts', 'acc1', 'runtime', AUTOCLAW_DB_NAME))))
+  // 同一目录走 import_chat 也导入两个会话（发现层与导入层共用 listAutoclawDbPaths）
+  const { ctx, persistence } = makeCtx({}, { real: true })
+  apply(ctx)
+  const def = chatDef(ctx, 'autoclaw')
+  const out = await def.execute({ path: root })
+  assert.equal(out.imported, 2)
+  assert.equal(persistence.sessions.size, 2)
 })
