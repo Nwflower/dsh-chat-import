@@ -4,6 +4,7 @@
 // storage.sqlite 的 oc_kv_hash 线程行），全部文本为编造内容，不含任何真实转录。
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { convertOfficeaceJson } from '../lib/convert/officeace.mjs'
@@ -358,6 +359,144 @@ test('convertOfficeaceJson: JSONL 兜底路径解析失败的坏行计入 skippe
   assert.equal(out.turns.length, 1)
   assert.equal(out.badLines, 1)
   assert.equal(out.skipped, 1)
+})
+
+// ── 审查回归的 import_chat 集成面（必须修 1–3 走完整管线，而非只测转换函数）──────────
+//
+// 三条失效都要经过工具入口（假宿主 + 真实临时目录），断言的是**落盘会话与工具结果**，
+// 不是转换器的返回值——转换函数正确不代表接线到工具面的落盘形状正确（见 review 07:20Z）。
+
+// 写一个线程目录：可选按 seq 区间切成多份分片文件（模拟同线程多分片 / 重投的重复段）。
+function writeOaThread(list, { shards = null } = {}) {
+  const root = join(process.env.DSH_HOME, 'oa-int')
+  const dir = join(root, 'conversation-events', DIRHASH)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, epoch: 0, headV: 1, updatedAt: T0 }), 'utf-8')
+  if (shards) {
+    shards.forEach(([lo, hi]) => {
+      writeFileSync(join(dir, lo + '-' + hi + '.json'), events(list.slice(lo - 1, hi)), 'utf-8')
+    })
+  } else {
+    writeFileSync(join(dir, '1-' + list.length + '.json'), events(list), 'utf-8')
+  }
+  return dir
+}
+
+function assistantTexts(stored) {
+  return stored.events
+    .filter((e) => e.type === 'assistant/message')
+    .flatMap((e) => e.data.message.content.filter((b) => b.type === 'text').map((b) => b.text))
+}
+
+test('import_chat 集成（必须修 1）：不同 invocation 的正文各自成块，不拼成一串', async () => {
+  // 两轮都在同一线程：先后两次调用（seq 1-8）与交错到达（seq 9-16，分两段写入模拟分片）
+  const dir = writeOaThread([
+    ev(1, 'turn.started', { content: '两次调用' }),
+    textDelta(2, 'First ', { invocationId: 'inv-1' }),
+    textDelta(3, 'answer.', { invocationId: 'inv-1' }),
+    done(4, { invocationId: 'inv-1' }),
+    textDelta(5, 'Second ', { invocationId: 'inv-2' }),
+    textDelta(6, 'answer.', { invocationId: 'inv-2' }),
+    done(7, { invocationId: 'inv-2' }),
+    ev(8, 'turn.finished', { status: 'completed' }),
+    ev(9, 'turn.started', { content: '交错调用' }),
+    textDelta(10, 'A', { invocationId: 'inv-A' }),
+    textDelta(11, 'a', { invocationId: 'inv-B' }),
+    textDelta(12, 'B', { invocationId: 'inv-A' }),
+    textDelta(13, 'b', { invocationId: 'inv-B' }),
+    done(14, { invocationId: 'inv-A' }),
+    done(15, { invocationId: 'inv-B' }),
+    ev(16, 'turn.finished', { status: 'completed' }),
+  ], { shards: [[1, 8], [9, 16]] })
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const result = await chatDef(ctx, 'officeace').execute({ path: dir })
+  assert.equal(result.status, 'imported')
+  assert.equal(result.turns, 2)
+  const texts = assistantTexts(persistence.sessions.get(result.sessionId))
+  // 失效形态是 'First answer.Second answer.'（同 invocation 被拆开、跨 invocation 被拼一起）
+  // 与交错的 'ABab' 串块——这里必须是四条各自成块
+  assert.deepEqual(texts.slice(0, 2), ['First answer.', 'Second answer.'])
+  assert.deepEqual(texts.slice(2).sort(), ['AB', 'ab'], '失效形态是 AABB / aabb 这类跨调用拼接')
+})
+
+test('import_chat 集成（必须修 2）：分片重叠的重复事件去重，正文不拼两遍、不多出空轮', async () => {
+  const base = [
+    ev(1, 'turn.started', { content: '去重' }),
+    textDelta(2, 'Hel'),
+    textDelta(3, 'lo'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'completed' }),
+  ]
+  // 真实形态：线程先是 1-2 / 3-5 两个分片，之后内核把全量重写成 1-5 一份，旧分片残留 ——
+  // 同一批事件在合并后的记录里出现两次（同 seq / eventId）
+  const dir = writeOaThread(base, { shards: [[1, 2], [3, 5], [1, 5]] })
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const result = await chatDef(ctx, 'officeace').execute({ path: dir })
+  assert.equal(result.status, 'imported')
+  const stored = persistence.sessions.get(result.sessionId)
+  // 失效形态是重复事件被再处理一遍（正文重复拼接、又开一轮）
+  assert.deepEqual(assistantTexts(stored), ['Hello'])
+  assert.equal(result.turns, 1, '重复的 turn.started 不得再开一轮')
+  assert.equal(stored.events.filter((e) => e.type === 'turn/start').length, 1)
+  assert.equal(result.skipped, 5, '五段重复事件计入 skipped：' + JSON.stringify(result))
+  assert.equal(
+    stored.events.filter((e) => e.type === 'user/message' && e.data.source.kind === 'user').length, 1,
+    '提问只落一条（env 注入另有 plugin 来源，不计）')
+})
+
+test('import_chat 集成（必须修 3）：turn.finished.status=canceled 落盘为 aborted，计数进工具结果', async () => {
+  const dir = writeOaThread([
+    ev(1, 'turn.started', { content: '中止' }),
+    textDelta(2, '部分回答'),
+    done(3),
+    ev(4, 'turn.finished', { status: 'canceled' }),
+  ])
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const result = await tool.execute({ path: dir })
+  assert.equal(result.status, 'imported')
+  assert.equal(result.nonCompletedTurns, 1, '未正常收尾计数要进公开结果')
+  const stored = persistence.sessions.get(result.sessionId)
+  const ends = stored.events.filter((e) => e.type === 'turn/end')
+  assert.deepEqual(ends.map((e) => e.data.reason.kind), ['aborted'], '失效形态是 reason.kind=completed')
+  assert.deepEqual(assistantTexts(stored), ['部分回答'], '正文照常保留')
+  // 单文件结果必须过输出 schema（未声明字段会被宿主丢弃）
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, result), [])
+})
+
+test('import_chat 集成：nonCompletedTurns / missingTurnStarts 抵达单文件、批量与渲染文案', async () => {
+  const root = join(process.env.DSH_HOME, 'oa-report')
+  const dir = join(root, 'conversation-events', DIRHASH)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, epoch: 0, headV: 1 }), 'utf-8')
+  // 缺 turn.started 的前缀正文（补空轮）+ canceled 收尾（未正常完成）
+  writeFileSync(join(dir, '1-5.json'), events([
+    textDelta(1, '半截开头'),
+    ev(2, 'turn.started', { content: '第二问' }),
+    textDelta(3, '回答'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'canceled' }),
+  ]), 'utf-8')
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+
+  const single = await tool.execute({ path: dir })
+  assert.equal(single.nonCompletedTurns, 1)
+  assert.equal(single.missingTurnStarts, 1)
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, single), [])
+  const rendered = tool.output.render({ path: dir }, single).map((b) => b.text).join('\n')
+  assert.match(rendered, /未正常收尾轮次 1 轮/)
+  assert.match(rendered, /缺轮次起始、补空轮承载 1 处/)
+
+  const batch = await tool.execute({ path: root, force: true })
+  assert.equal(batch.mode, 'batch')
+  assert.equal(batch.results[0].nonCompletedTurns, 1, '批量条目要带过该计数（BATCH_ITEM_FIELDS）')
+  assert.equal(batch.results[0].missingTurnStarts, 1)
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, batch), [])
 })
 
 test('readOfficeaceThreadSummaries: 带连字符/下划线的 thread id 也能读到元数据', () => {

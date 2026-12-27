@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">新增功能</h3>
+
+- **新增 OfficeAce 会话导入（`format: "officeace"`）**：读取 OfficeAce（OfficeClaw）的会话日志 `conversation-events/<sha256(threadId)>/thread.json` + `<lo>-<hi>.json` 事件分片（JSON 数组的 `conversation.event` 记录），以及同级 `storage.sqlite` 里的线程元数据（标题 / cwd / 创建时间 / 模型）。用户提问、流式正文与思考增量、工具入参与**完整**工具结果都从事件日志重建（SQLite 物化视图把工具结果截断到 221 字符，事件日志才是全量）；缺结果补空、孤儿/重复结果计数。数据根默认 `~/.office-claw/runtime/data`（可用 `OFFICE_CLAW_DATA_DIR` 覆盖），便携安装的 `<安装目录>/data` 以显式 `path` 指定；支持线程目录、分片文件与整个数据根三种目标。该存储无压缩记录，不声明 `fullHistory`。
+
+<h3 id="en-unreleased">New Features</h3>
+
+- **OfficeAce session import (`format: "officeace"`)**: reads OfficeAce's (OfficeClaw) conversation journal — `conversation-events/<sha256(threadId)>/thread.json` plus `<lo>-<hi>.json` event shards (a JSON array of `conversation.event` records) — and the thread metadata in the sibling `storage.sqlite` (title, cwd, createdAt, model). User prompts, streamed text and reasoning deltas, tool inputs and **full** tool results are rebuilt from the event log (the SQLite materialised view truncates tool results at 221 chars; the event log is the complete record); missing results are filled empty and orphan/duplicate results are counted. The default data root is `~/.office-claw/runtime/data` (overridable with `OFFICE_CLAW_DATA_DIR`); a portable install's `<install>/data` is passed explicitly via `path`. Accepts a thread directory, a shard file, or the whole data root. The store has no compaction records, so it does not declare `fullHistory`.
+
 ## [0.27.3] - 2026-12-27
 
 [中文](#cn-0.27.3) | [English](#en-0.27.3)
