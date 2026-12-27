@@ -116,6 +116,8 @@ VS Code 未保存的工具参数及结果分别通过 `missingToolInputs`、`mis
   
   被截断的文件会被检测出来，上报后跳过（`sourceShrunk` / `storedShrunk`）；出现在基线字段之前的旧记录无法判断，保守地另建一次副本（`reason: 'baseline-missing'`）。`force: true` 恒以新 id 另存完整副本。
 
+  豆包只在本地缓存每段对话最近的一部分，所以按时间而不是轮数判断：只续写比上次最后一轮更新的轮，已被豆包清出缓存的旧轮仍留在 DSH 会话里。如果缓存里补回了更早的轮（你在豆包里往上翻过），它们插不进已有会话，结果用 `olderTurnsSkipped` 上报数量；需要完整副本请用 `force: true`。
+
 ```
 import_chat({ format: "claude", path: "C:\Users\<you>\.claude\projects\<slug>\<sessionId>.jsonl" })
 // 未变化 → "already-imported" · 增长且未续聊 → "appended"（只追加新轮次）
