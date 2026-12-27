@@ -2,6 +2,26 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [0.27.3] - 2026-12-27
+
+[中文](#cn-0.27.3) | [English](#en-0.27.3)
+
+<h3 id="cn-0.27.3">问题修复</h3>
+
+- **重新导入不再误建副本**：源文件变了、但其中某个会话没有变化时，导入记录会丢失该会话的续写基准，等它下次有新对话时，本该续写却另建一份副本（`reimported.reason: 'baseline-missing'`）；被取代的旧副本也会从记录里消失，无法再撤回或清理。一个数据库存放多个会话的来源最容易遇到。现在两者都会保留。基准已经丢失的会话，下次有新对话时仍会再建一份副本，之后恢复续写。
+- **豆包重新导入不再漏掉或重复对话（`format: "doubao"`）**：豆包只在本地缓存每段对话最近的一部分，此前按轮数判断新增，缓存窗口移动后会漏掉新的轮次，或把旧的轮次再追加一遍。现在按时间判断，只续写比上次更新的轮次；缓存里补回的更早轮次无法插入已有会话，结果用新增字段 `olderTurnsSkipped` 上报数量。旧的豆包会话首次变化时会另建一份副本；已经写乱的会话需要用 `force: true` 重新导入。
+- **豆包新消息写入已有日志文件时能被识别**：此前会被当成源未变化而跳过。
+- **豆包支持导入数据根目录**：`path` 可以是 `User Data`、某个 profile 或 `IndexedDB` 目录，此前只有具体的库目录能导入，其余会报错。多个 profile 会逐个导入并汇总，单个库读取失败不影响其余。
+
+<h3 id="en-0.27.3">Bug Fixes</h3>
+
+- **Re-importing no longer creates unwanted copies**: when a source file changed but one of its sessions did not, the import record lost that session's append baseline. The next time the session had new turns, a separate copy was created instead of appending (`reimported.reason: 'baseline-missing'`), and superseded copies disappeared from the record, so they could no longer be retracted or cleaned up. Sources that keep many sessions in one database were the most exposed. Both are now kept. A session whose baseline is already lost still gets one more copy the next time it has new turns, then appends normally.
+- **Doubao re-import no longer misses or repeats turns (`format: "doubao"`)**: Doubao caches only a recent window of each conversation locally. New turns used to be detected by count, so when the window moved, new turns were missed or old ones were appended again. They are now detected by time and only turns newer than the last import are appended. Older turns that reappear in the cache cannot be inserted into an existing session, and the new `olderTurnsSkipped` field reports how many there are. An existing Doubao session gets one new copy the first time it changes; sessions that were already scrambled need a re-import with `force: true`.
+- **New Doubao messages written to an existing log file are detected**: they used to be skipped as an unchanged source.
+- **Doubao data root directories can be imported**: `path` may be the `User Data` root, a profile, or an `IndexedDB` directory. Previously only the database directory itself worked and the others failed. Multiple profiles are imported one by one and summarised together, and one unreadable database does not affect the rest.
+
+**Full Changelog**: [v0.27.2...v0.27.3](https://github.com/Nwflower/dsh-chat-import/compare/v0.27.2...v0.27.3)
+
 ## [0.27.2] - 2026-12-27
 
 [中文](#cn-0.27.2) | [English](#en-0.27.2)
