@@ -631,3 +631,75 @@ test('审计回归：目录里的 agents.db 存在但不是千问库 → 大声�
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('B1 计数口径一致：只含非 user/assistant 行的 chat 既不进摘要也不进会话（与 readQwenDb 同角色过滤）', () => {
+  // 千问库里一条会话的消息行都是非导入角色（如 system / 内部事件行）：
+  // readQwenDb 只保留 user/assistant → 该 chat 无可导入正文。
+  // 摘要口径若用 COUNT(*)（全角色）就会把它列进面板（计入 total），并且它的
+  // sub_chats.session_id 进入代际去重的 covered 集，反而把真实存在的一代同名转写
+  // 误过滤掉——净效果是「面板有这条、导入出 0 轮、真身一代还被吞」。
+  // deja B 节 storeNeedsSQLite3+SkipReason 双缺同族：列出口径必须与解析口径一致。
+  const f = makeAgentsDb({
+    chats: [
+      { id: 'chat-real', name: '真会话', createdAt: 1000, updatedAt: 2000 },
+      { id: 'chat-sys', name: '纯系统行', createdAt: 1000, updatedAt: 2000 },
+    ],
+    subs: [
+      { id: 'sub-real', chatId: 'chat-real', sessionId: 'uuid-real' },
+      { id: 'sub-sys', chatId: 'chat-sys', sessionId: 'uuid-sys' },
+    ],
+    msgs: [
+      { id: 'r1', chatId: 'chat-real', subChatId: 'sub-real', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'r2', chatId: 'chat-real', subChatId: 'sub-real', sequence: 1, role: 'assistant', createdAt: 2000, parts: [{ type: 'text', text: '答' }] },
+      // chat-sys 只有非导入角色的行（system / 内部事件），readQwenDb 会全部滤掉
+      { id: 's1', chatId: 'chat-sys', subChatId: 'sub-sys', sequence: 0, role: 'system', createdAt: 1000, parts: [{ type: 'text', text: 'sys' }] },
+      { id: 's2', chatId: 'chat-sys', subChatId: 'sub-sys', sequence: 1, role: 'tool', createdAt: 2000, parts: [{ type: 'text', text: 'tool' }] },
+    ],
+  })
+  try {
+    const sessions = readQwenDb(f.path)
+    // 解析侧：chat-sys 无 user/assistant 行 → 不产出会话
+    assert.deepEqual(sessions.map((s) => s.id), ['chat-real'], 'readQwenDb 只收有 user/assistant 行的会话')
+    // 摘要侧必须与解析侧同口径：不得把 chat-sys 列进面板
+    const sum = readQwenDbSummaries(f.path)
+    assert.deepEqual(sum.map((s) => s.id), ['chat-real'], '摘要计数口径必须与导入解析同角色过滤，否则面板列出导不出的幽灵会话并吞掉其一代转写')
+  } finally { f.cleanup() }
+})
+
+test('B1 代际去重连锁：纯系统行 chat 的 session_id 不得进入 covered 集吞掉一代转写', async () => {
+  // 与 #9 同骨架,但二代库里那条会话只有非导入角色行:它不该被摘要列出,
+  // 于是它的 sub_chats.session_id 也不该被 qwenRuntimeIds 收进 covered 集,
+  // 否则同名的一代真实转写会被误过滤。
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-sys', name: '纯系统行', createdAt: 1000, updatedAt: 2000 }],
+    subs: [{ id: 'sub-sys', chatId: 'chat-sys', sessionId: 'uuid-sys' }],
+    msgs: [
+      { id: 's1', chatId: 'chat-sys', subChatId: 'sub-sys', sequence: 0, role: 'system', createdAt: 1000, parts: [{ type: 'text', text: 'sys' }] },
+    ],
+  })
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-sysdedupe-'))
+  try {
+    const projects = join(root, '.qwenworkcn', 'projects')
+    mkdirSync(join(projects, 'slug'), { recursive: true })
+    // 一代存在与二代 session_id 同名的真实转写
+    const sid = 'uuid-sys'
+    writeFileSync(join(projects, 'slug', sid + '.jsonl'), gen1Jsonl(sid, 'q-' + sid))
+    const dbPath = qwenDefaultDbPaths()[0]
+    const files = new Map([[dbPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 }]])
+    files.set(join(projects, 'slug', sid + '.jsonl'), { type: 'file', text: gen1Jsonl(sid, 'q-' + sid), mtimeMs: 1786000002000 })
+    const host = memoryHost(withDirs(projects, files))
+    const summaries = readQwenDbSummaries(f.path).map((s) => ({
+      id: s.id, title: s.title, directory: s.directory, runtimeIds: s.runtimeIds,
+      createdAt: s.createdAt, lastActiveAt: s.lastActiveAt,
+    }))
+    host.dbSessions = (kind) => (kind === 'qwen' ? summaries : null)
+
+    const out = await discoverSessions({ path: projects, format: 'qwen', host, imports: {}, cache: new Map() })
+    // 修复后:二代无正文会话不进摘要 → 它的一代转写正常作为一代条目产出(1 条)
+    assert.deepEqual(out.sessions.map((s) => s.sessionId), [sid],
+      '纯系统行的二代会话不得进摘要,也不得用其 session_id 吞掉一代同名转写')
+  } finally {
+    f.cleanup()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
