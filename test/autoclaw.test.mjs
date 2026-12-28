@@ -633,3 +633,30 @@ test('autoclaw 发现层：旧布局 runtime 与 accounts 并存时两边会话�
   assert.equal(out.imported, 2)
   assert.equal(persistence.sessions.size, 2)
 })
+
+test('readAutoclawDb / Summaries：会话按更新时间数值序，不按文本序（混格式判别，deja B 节同源）', () => {
+  // 真库两副本 committed_at/updated_at 100% 定宽 ...Z（文本序=时间序，见 rig 采证）；但
+  // schema 只声明 TEXT、无格式约束，旧库/异体写入可能混入带偏移或空格分隔形态。此时
+  // SQL 对 TEXT 列的 ORDER BY updated_at 走文本字典序，与真实时间错位。修成数值序后，
+  // 带 +08:00 的行（同一时刻的更早 UTC 瞬间）排在定宽 Z 行的晚时刻之前——文本序恰相反。
+  const dir = mkdtempSync(join(tmpdir(), 'dci-ac-time-'))
+  const A = minimalSession([], { id: 'aaaa', runId: 'r-aaaa' }) // 2026-01-01T09:00:00Z → 1767258000000（最晚瞬间）
+  const B = minimalSession([], { id: 'bbbb', runId: 'r-bbbb' }) // 2026-01-01T10:00:00+08:00 → 02:00Z 1767232800000（最早）
+  const C = minimalSession([], { id: 'cccc', runId: 'r-cccc' }) // 2026-01-01T08:00:00Z → 1767254400000
+  const dbPath = makeAutoclawDb(dir, [A, B, C])
+  const db = new DatabaseSync(dbPath)
+  db.prepare('UPDATE work_sessions SET updated_at = ? WHERE session_id = ?').run('2026-01-01T09:00:00.000Z', 'aaaa')
+  db.prepare('UPDATE work_sessions SET updated_at = ? WHERE session_id = ?').run('2026-01-01T10:00:00+08:00', 'bbbb')
+  db.prepare('UPDATE work_sessions SET updated_at = ? WHERE session_id = ?').run('2026-01-01T08:00:00.000Z', 'cccc')
+  db.close()
+
+  // 文本序（修复前 SQL ORDER BY updated_at）：'…08Z'(C) < '…09Z'(A) < '…10+08'(B) → ['cccc','aaaa','bbbb']
+  // 数值/时间序（修后）：B(02:00Z) < C(08:00Z) < A(09:00Z) → ['bbbb','cccc','aaaa']
+  const ids = readAutoclawDb(dbPath).map((s) => s.id)
+  assert.deepEqual(ids, ['bbbb', 'cccc', 'aaaa'], '会话按更新时间数值序，混格式不串位')
+  const summaryIds = readAutoclawDbSummaries(dbPath).map((s) => s.id)
+  assert.deepEqual(summaryIds, ids, '摘要路径与全量路径同口径（共用 sessionRows）')
+  const byId = readAutoclawDb(dbPath).reduce((acc, s) => ({ ...acc, [s.id]: s }), {})
+  assert.equal(byId.bbbb.updatedAt, Date.parse('2026-01-01T10:00:00+08:00'), '带偏移形态折算为同一瞬间')
+  assert.ok(byId.aaaa.updatedAt > byId.cccc.updatedAt && byId.cccc.updatedAt > byId.bbbb.updatedAt)
+})
