@@ -221,6 +221,60 @@ test('readTodayDb：解不开的记录（外置 blob）计入 undecodable，不�
     assert.equal(got.sessions[0].id, 'conv-ok')
   }))
 
+test('readTodayDb：CRC 校验失败的日志帧计入 badFrames（不再被静默丢掉）', () =>
+  withTempDir((root) => {
+    const dir = join(root, 'db')
+    mkdirSync(dir, { recursive: true })
+    const entries = [{
+      key: dataRecordKey(6, 1, 'msg'),
+      value: Buffer.from(ssv(v8Value(message({ id: 'msg_aw_ok', conversationId: 'conv-ok', role: 'user', order: 0, parts: [{ messageType: 'text', content: { text: '还能读' } }] })))),
+    }]
+    const good = logFile(entries)
+    // 篡改帧头 CRC 一个字节 → 载荷完整但 CRC 不再匹配（必须计 badFrames）
+    const tampered = Buffer.from(good)
+    tampered[0] ^= 0xff
+    writeFileSync(join(dir, '000001.log'), tampered)
+    const got = readTodayDb(dir)
+    assert.ok(got)
+    assert.equal(got.badFrames, 1, '坏帧计数可见')
+  }))
+
+test('import today：读库丢帧（undecodable / 坏帧）随结果点名，不再藏成「全成功」', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-today-loss-'))
+  const dbDir = join(root, 'IndexedDB', `http_today-desktop.localhost_0${TODAY_IDB_SUFFIX}`)
+  mkdirSync(dbDir, { recursive: true })
+  const entries = [{
+    key: dataRecordKey(6, 1, 'msg-0'),
+    value: Buffer.from(ssv(v8Value(message({ id: 'msg_aw_u1', conversationId: 'conv-loss', role: 'user', order: 0, parts: [{ messageType: 'text', content: { text: 'Q1' } }] })))),
+  }]
+  const good = logFile(entries)
+  // 坏帧（帧头 CRC 被改，载荷仍可读）+ 解不开的记录（外置 blob）混在同一个库里
+  const tampered = Buffer.from(good)
+  tampered[0] ^= 0xff
+  const extra = logFile([{ key: dataRecordKey(6, 1, 'bad'), value: Buffer.from([0xff, 0x11, 0x01, 0x00]) }])
+  writeFileSync(join(dbDir, '000001.log'), Buffer.concat([tampered, extra]))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = join(root, 'dsh-home')
+  try {
+    const { persistence, execute } = makeHost()
+    const first = await execute({ path: dbDir })
+    assert.equal(first.imported, 1)
+    assert.ok(first.skipped >= 1, '丢帧必须以 skipped 条目点名')
+    const reasons = first.results.map((r) => r.reason || '').join(' | ')
+    assert.match(reasons, /undecodable/)
+    assert.match(reasons, /badFrames/)
+    assert.equal(persistence.sessions.size, 1)
+    const preview = await execute({ path: dbDir, preview: true })
+    const previewReasons = preview.results.map((r) => r.skipReason || '').join(' | ')
+    assert.match(previewReasons, /undecodable/)
+    assert.match(previewReasons, /badFrames/)
+    assert.deepEqual(validateJsonSchemaValue(executeSchema(), first), [], '结果字段必须过 import_chat 输出 schema')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('previewTodayDirectory：库无可导入正文时大声失败并点名路径', () =>
   withTempDir((root) => {
     const dir = join(root, 'db')

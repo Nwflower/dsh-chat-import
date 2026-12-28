@@ -10,6 +10,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { validateSessionEvents } from '../lib/convert/core.mjs'
+import { decodeIdbValue, deserializeV8 } from '../lib/sources/chromium-indexeddb.mjs'
+import { ssv, v8Value } from './_support/leveldb-fixture.mjs'
 import {
   buildTodayTurns,
   convertTodayDb,
@@ -311,4 +313,30 @@ test('firstTodayUserPrompt：跳过空正文的用户消息', () => {
   ]
   assert.equal(firstTodayUserPrompt(messages), '真问题')
   assert.equal(firstTodayUserPrompt([]), '')
+})
+
+// ── 共享解码层的收紧（deja B 节同类形状）─────────────────────────────────────
+
+test('decodeIdbValue：载荷尾部有 trailing 字节时不接受这次解析（不吃掉多余字节）', () => {
+  const payload = v8Value({ a: 'b' })
+  const exact = Buffer.from(ssv(payload))
+  assert.deepEqual(decodeIdbValue(exact), { a: 'b' }, '整段消费的值照常解出')
+  const padded = Buffer.concat([exact, Buffer.from([0x30])])
+  assert.equal(decodeIdbValue(padded), undefined, '载荷后面还有字节 → 解不开，交调用方计入 undecodable')
+})
+
+test('deserializeV8：BigInt 位域（bitfield）跳过量越界抛错（不做 32 位截断后继续读）', () => {
+  // kBigInt 0x5a + varint(bitfield = 2^33)：旧实现 `bitfield >>> 2` 先被 ToUint32 截成 0
+  // → ||1 只跳 8 字节就返回 null（越界解析被当成成功）；收紧后按全值算跳过量并在越界处抛错。
+  const bitfield = 2 ** 33
+  const varint = []
+  let n = bitfield
+  do {
+    let b = n % 128
+    n = Math.floor(n / 128)
+    if (n > 0) b |= 0x80
+    varint.push(b)
+  } while (n > 0)
+  const buf = Buffer.from([0x5a, ...varint])
+  assert.throws(() => deserializeV8(buf, 0), /BigInt 越界/)
 })
