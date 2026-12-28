@@ -361,6 +361,115 @@ test('convertOfficeaceJson: JSONL 兜底路径解析失败的坏行计入 skippe
   assert.equal(out.skipped, 1)
 })
 
+// ── deja B 节同类项（2026-12-29 审计）：信封守卫 / 独立判重 / 失败状态词表 ──────
+
+test('convertOfficeaceJson: 坏分片混入别线程事件/异版本被挡，不污染会话（foreignEvents 计数）', () => {
+  const base = [
+    ev(1, 'turn.started', { content: '本线程提问' }),
+    textDelta(2, '本线程回答'),
+    done(3),
+    ev(4, 'turn.finished', { status: 'completed' }),
+  ]
+  // 别的 threadId 的事件（seq/eventId 全新，判重挡不住——只有信封校验能挡）
+  const alien = { ...ev(5, 'agent.message', { type: 'text', origin: 'stream', content: '外来正文' }), threadId: 'thread_other999999' }
+  // protocolVersion=2：语义未定，不折叠
+  const future = { ...ev(6, 'agent.message', { type: 'text', origin: 'stream', content: '异版本正文' }), protocolVersion: 2 }
+  const out = convertOfficeaceJson(events([...base, alien, future]), { officeaceId: THREAD })
+  assert.equal(out.foreignEvents, 2, '跨线程 + 异版本各计一条')
+  assert.equal(out.skipped, 2, 'foreign 计入 skipped（失败要大声）')
+  const texts = out.turns[0].steps.flatMap((s) => s.content.filter((c) => c.type === 'text').map((c) => c.text))
+  assert.deepEqual(texts, ['本线程回答'], '外来正文不进会话')
+  assert.equal(out.meta.sourceId, THREAD)
+  // 空信封字段放行：无 threadId / protocolVersion=0 的截断形态照常解析
+  const sparse = [
+    { ...ev(1, 'turn.started', { content: '稀疏' }), threadId: undefined },
+    { ...ev(2, 'agent.message', { type: 'text', origin: 'stream', content: '正文' }), protocolVersion: 0 },
+    { ...ev(3, 'turn.finished', { status: 'completed' }), eventId: '' },
+  ]
+  const kept = convertOfficeaceJson(events(sparse), { officeaceId: THREAD })
+  assert.equal(kept.foreignEvents, 0)
+  assert.equal(kept.turns.length, 1)
+  assert.equal(kept.turns[0].steps[0].content[0].text, '正文')
+  // 未给期望 id（裸文件自动识别）：不猜归属，异 threadId 事件照常解析（版本仍校验）
+  const noExpect = convertOfficeaceJson(events([...base, alien]), {})
+  assert.equal(noExpect.foreignEvents, 0)
+  assert.equal(noExpect.turns[0].steps[0].content[0].text, '本线程回答')
+  const noExpectVersion = convertOfficeaceJson(events([...base, future]), {})
+  assert.equal(noExpectVersion.foreignEvents, 1, '版本校验不依赖归属 id')
+})
+
+test('convertOfficeaceJson: seq 与 eventId 独立判重；seq=0 不占 seq 判重', () => {
+  const base = [
+    ev(1, 'turn.started', { content: '独立判重' }),
+    textDelta(2, 'Hel'),
+    textDelta(3, 'lo'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'completed' }),
+  ]
+  // 同 eventId、seq 不同（重写分片改了 seq）→ 按 eventId 判重
+  const sameId = { ...base[2], seq: 99 }
+  const byId = convertOfficeaceJson(events([...base, sameId]), { officeaceId: THREAD })
+  assert.equal(byId.duplicateEvents, 1, 'eventId 相同即重复')
+  assert.deepEqual(byId.turns[0].steps.flatMap((s) => s.content.filter((c) => c.type === 'text').map((c) => c.text)),
+    ['Hello'], '重复的增量不再拼一遍')
+  // 同 seq、eventId 不同（合并重写改了 id）→ 按 seq 判重（旧实现 eventId 优先，会漏这条）
+  const sameSeq = { ...base[2], seq: 2, eventId: THREAD + ':renamed' }
+  const bySeq = convertOfficeaceJson(events([...base, sameSeq]), { officeaceId: THREAD })
+  assert.equal(bySeq.duplicateEvents, 1, 'seq 相同即重复')
+  assert.equal(bySeq.turns[0].steps[0].content[0].text, 'Hello')
+  // 两条 seq=0（未编号）且缺 eventId 的不同事件：旧实现把它们都折成 'seq:0' 一条；
+  // 新实现 seq=0 不参与判重、又无 id 可判 → 原样保留（不误折）
+  const started = (ts, content) => ({
+    type: 'conversation.event', protocolVersion: 1, threadId: THREAD,
+    turnId: 'turn-' + ts, seq: 0, timestamp: ts, kind: 'turn.started',
+    payload: { invocationId: 'inv-' + ts, content },
+  })
+  const unnumbered = convertOfficeaceJson(events([
+    started(T0 + 1, '第一问'), started(T0 + 2, '第二问'),
+    ev(9, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(unnumbered.duplicateEvents, 0, 'seq=0 不占 seq 判重')
+  assert.equal(unnumbered.turns.length, 2, '两条未编号提问都在（旧实现只折出 1 轮）')
+  assert.deepEqual(unnumbered.turns.map((t) => t.prompt), ['第一问', '第二问'])
+})
+
+test('convertOfficeaceJson: tool_result 的 status 失败词表判 isError（deja failedCall 同集合）', () => {
+  const tr = (seq, callId, status) => ev(seq, 'agent.message', {
+    type: 'tool_result', invocationId: 'inv-1', toolCallId: callId, toolName: 'bash', content: '输出', status,
+  })
+  const list = [
+    ev(1, 'turn.started', { content: '失败词表' }),
+    toolUse(2, 'call_1', 'bash', { command: 'a' }),
+    toolUse(3, 'call_2', 'bash', { command: 'b' }),
+    toolUse(4, 'call_3', 'bash', { command: 'c' }),
+    tr(5, 'call_1', 'error'),
+    tr(6, 'call_2', ' Refused '),
+    tr(7, 'call_3', 'completed'),
+    done(8),
+    ev(9, 'turn.finished', { status: 'completed' }),
+  ]
+  const out = convertOfficeaceJson(events(list), { officeaceId: THREAD })
+  const results = out.turns[0].steps[0].toolResults
+  assert.deepEqual(results.map((r) => [r.toolCallId, r.isError]), [
+    ['call_1', true], ['call_2', true], ['call_3', false],
+  ], 'error/refused 判失败（大小写与空白不敏感），completed 不判')
+  // 落盘事件同步带 isError（events.mjs 的 tool/result 投影）
+  const toolEvents = out.events.filter((e) => e.type === 'tool/result')
+  assert.deepEqual(
+    toolEvents.map((e) => e.data.message.content[0].isError ?? false),
+    [true, true, false],
+  )
+  // 未声明 status 的既有形态（本机样本 24/24 无该字段）行为不变
+  const plain = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '无 status' }),
+    toolUse(2, 'call_1', 'bash', { command: 'a' }),
+    toolResult(3, 'call_1', 'bash', '输出'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(plain.turns[0].steps[0].toolResults[0].isError, false)
+})
+
 // ── 审查回归的 import_chat 集成面（必须修 1–3 走完整管线，而非只测转换函数）──────────
 //
 // 三条失效都要经过工具入口（假宿主 + 真实临时目录），断言的是**落盘会话与工具结果**，
