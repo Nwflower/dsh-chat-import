@@ -13,7 +13,7 @@ import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertJoyclawJson } from '../lib/convert/joyclaw.mjs'
 import { openclawDisplayNames } from '../lib/convert/openclaw.mjs'
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
-import { joyclawSource } from '../lib/discovery/jsonl.mjs'
+import { joyclawSource, openclawSource } from '../lib/discovery/jsonl.mjs'
 import { FORMATS, defaultRoots, fileFormatsForPath, sourceOf } from '../lib/discovery/registry.mjs'
 import { discoverSessions, clearScanCache } from '../lib/discovery.mjs'
 import { apply } from '../lib/index.mjs'
@@ -293,6 +293,47 @@ test('发现层：默认根、路径独占、目录扫描只读 JoyClaw 转录�
   assert.equal(found.sessions[0].cwd, CWD)
   const ocFound = await discoverSessions({ path: hostAbs('C:/Users/u/.openclaw/agents'), format: 'openclaw', host })
   assert.equal(ocFound.sessions.length, 1, 'openclaw 扫描器只认非 JoyClaw 根（互不误吞）')
+})
+
+// 归属互斥的判别用例：各扫各自的默认根不足以钉住 guard——错配格式直接扫对方的根，守卫
+// （扫描器 pathGuard / 单文件 matchFile）任一被拆，就会把对方的转录认领走。
+test('发现层：归属互斥——OpenClaw 扫描器不认领 JoyClaw 转录，JoyClaw 扫描器不认领 OpenClaw 转录', async () => {
+  const ocRoot = hostAbs('C:/Users/u/.openclaw/agents')
+  const OCSEP = ocRoot.includes(BSL) ? BSL : '/'
+  const ocDir = ocRoot + OCSEP + 'main' + OCSEP + 'sessions'
+  const raw = new Map([
+    [SESS_DIR + SEP + SID + '.jsonl', { type: 'file', text: SIMPLE }],
+    [SESS_DIR + SEP + 'sessions.json', { type: 'file', text: '{}' }],
+    [ocDir + OCSEP + 'oc-1.jsonl', { type: 'file', text: SIMPLE }],
+  ])
+  const host = memoryHost(withDirs(ocRoot, withDirs(ROOT, raw)))
+
+  const ocOnJoy = await discoverSessions({ path: ROOT, format: 'openclaw', host })
+  assert.equal(ocOnJoy.sessions.length, 0, 'OpenClaw 扫描器不得认领 JoyClaw 根下的转录')
+  const joyOnOc = await discoverSessions({ path: ocRoot, format: 'joyclaw', host })
+  assert.equal(joyOnOc.sessions.length, 0, 'JoyClaw 扫描器不得认领 OpenClaw 根下的转录')
+
+  const joyPath = (SESS_DIR + SEP + SID + '.jsonl').toLowerCase()
+  const ocPath = (ocDir + OCSEP + 'oc-1.jsonl').toLowerCase()
+  assert.equal(openclawSource.matchFile(joyPath), false, 'OpenClaw 单文件认领拒绝 JoyClaw 路径')
+  assert.equal(joyclawSource.matchFile(joyPath), 'only', 'JoyClaw 路径由 joyclaw 独占')
+  assert.equal(joyclawSource.matchFile(ocPath), false, 'JoyClaw 单文件认领拒绝 OpenClaw 路径')
+  assert.equal(openclawSource.matchFile(ocPath), true)
+})
+
+// Windows 文件系统大小写不敏感：APPDATA 可能以不同拼写（大小写 / 正反斜杠）到达；根判定
+// 必须先折叠大小写，否则 guard 会把 JoyClaw 自己的转录拒之门外，或反过来让 openclaw 吞走。
+test('发现层：JoyClaw 根判定大小写不敏感（Windows 路径拼写变体仍归 joyclaw）', async () => {
+  const mixed = hostAbs('C:/Users/u/AppData/Roaming/JOYCLAW/State/AGENTS')
+  const MSEP = mixed.includes(BSL) ? BSL : '/'
+  const mdir = mixed + MSEP + 'main' + MSEP + 'Sessions'
+  const host = memoryHost(withDirs(mixed, new Map([[mdir + MSEP + SID + '.jsonl', { type: 'file', text: SIMPLE }]])))
+
+  const found = await discoverSessions({ path: mixed, format: 'joyclaw', host })
+  assert.equal(found.sessions.length, 1, '混合大小写的 JoyClaw 根仍被 joyclaw 认领')
+  assert.equal(found.sessions[0].format, 'joyclaw')
+  const ocFound = await discoverSessions({ path: mixed, format: 'openclaw', host })
+  assert.equal(ocFound.sessions.length, 0, '同一路径不被 openclaw 认领')
 })
 
 test('发现层：索引无标题时首问回退标题与导入同口径（剥离 [message_id: ...] 尾缀）', async () => {
