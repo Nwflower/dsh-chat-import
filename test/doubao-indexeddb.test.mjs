@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { serialize } from 'node:v8'
 import {
   decodeIdbKey,
   decodeIdbValue,
@@ -498,7 +499,7 @@ test('deserializeV8：字符串对象 / BigInt 对象也占对象引用表槽位
   // refWrap 必须取回 "doubao"；refBig 取回 BigInt 的 null 占位——两条引用
   // 同时成立才说明两个包装对象都占了槽位。
   const strObj = Buffer.concat([Buffer.from([0x73]), v8OneByteString('doubao')])
-  const bigObj = Buffer.from([0x7a, 0x02, 1, 0, 0, 0, 0, 0, 0, 0])
+  const bigObj = Buffer.from([0x7a, 0x10, 1, 0, 0, 0, 0, 0, 0, 0])
   const stream = Buffer.concat([
     Buffer.from([0x6f]),
     v8OneByteString('wrap'),
@@ -547,7 +548,23 @@ test('deserializeV8：截断的流抛错（不返回半个对象）', () => {
   assert.throws(() => deserializeV8(Buffer.from([0x6f, 0x22, 0x05]), 0), /V8/)
 })
 
+for (const n of [0n, 1n, -(1n << 64n), 1n << 128n]) {
+  test(`deserializeV8：原生 BigInt ${n} 与包装对象不影响后续字段和引用`, () => {
+    const boxed = Object(n)
+    const target = { text: 'after' }
+    const buf = serialize({ n, boxed, target, ref: target, boxRef: boxed })
+    const { value, consumed } = deserializeV8(buf)
+    assert.equal(consumed, buf.length)
+    assert.equal(value.n, null)
+    assert.equal(value.boxed, null)
+    assert.equal(value.boxRef, null)
+    assert.equal(value.target.text, 'after')
+    assert.equal(value.ref, value.target)
+    assert.deepEqual(decodeIdbValue(buf), value)
+  })
+}
+
 test('deserializeV8：BigInt 占位为 null（不在本层做数值转换）', () => {
-  const bigint = Buffer.from([0x5a, 0x04, 0, 0, 0, 0, 0, 0, 0, 0])
+  const bigint = Buffer.from([0x5a, 0x10, 1, 0, 0, 0, 0, 0, 0, 0])
   assert.equal(deserializeV8(bigint, 0).value, null)
 })

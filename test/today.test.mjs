@@ -315,7 +315,7 @@ test('firstTodayUserPrompt：跳过空正文的用户消息', () => {
   assert.equal(firstTodayUserPrompt([]), '')
 })
 
-// ── 共享解码层的收紧（deja B 节同类形状）─────────────────────────────────────
+// ── IndexedDB 共享解码层 ─────────────────────────────────────────────────────
 
 test('decodeIdbValue：载荷尾部有 trailing 字节时不接受这次解析（不吃掉多余字节）', () => {
   const payload = v8Value({ a: 'b' })
