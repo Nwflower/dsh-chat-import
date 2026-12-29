@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { joinForPlatform } from '../lib/convert/util.mjs'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import {
   TODAY_APP_NAME,
@@ -137,8 +138,10 @@ test('todayUserDataDirs：Windows 用 %APPDATA%\\Today CN（Launcher 自更新�
 
 test('todayUserDataDirs：APPDATA 缺席时回退 home 下 AppData\\Roaming；非 Windows 走 Electron 默认位', () => {
   assert.deepEqual(todayUserDataDirs('C:/Users/tester', {}, 'win32')[0], join('C:/Users/tester', 'AppData', 'Roaming', TODAY_APP_NAME))
-  assert.equal(todayUserDataDirs('/Users/t', {}, 'darwin')[0], join('/Users/t', 'Library', 'Application Support', TODAY_APP_NAME))
-  assert.equal(todayUserDataDirs('/home/t', {}, 'linux')[0], join('/home/t', '.config', TODAY_APP_NAME))
+  assert.equal(todayUserDataDirs('/Users/t', {}, 'darwin')[0], joinForPlatform('darwin', '/Users/t', 'Library', 'Application Support', TODAY_APP_NAME))
+  assert.equal(todayUserDataDirs('/home/t', {}, 'linux')[0], joinForPlatform('linux', '/home/t', '.config', TODAY_APP_NAME))
+  assert.equal(todayUserDataDirs('/home/t', { XDG_CONFIG_HOME: '/xdg' }, 'linux')[0], joinForPlatform('linux', '/xdg', TODAY_APP_NAME))
+  assert.equal(todayUserDataDirs('/home/t', { XDG_CONFIG_HOME: 'relative/cfg' }, 'linux')[0], joinForPlatform('linux', '/home/t', '.config', TODAY_APP_NAME))
 })
 
 test('todayIndexedDbDirs：默认只留 today-desktop 主窗口库，前缀为空时全收（chat 优先）', () => {
@@ -181,9 +184,9 @@ test('readTodayDb / 摘要：合成库解出两个会话，形状判别不依赖
     const read = readTodayDb(dbDir)
     assert.ok(read, '能解出记录')
     assert.equal(read.sessions.length, 2)
-    assert.equal(read.sessions[0].id, 'conv-alpha', 'updatedAt 新的在前')
+    assert.equal(read.sessions[0].conversationId, 'conv-alpha', 'updatedAt 新的在前')
     const summaries = readTodaySessionSummaries(dbDir)
-    assert.deepEqual(summaries.map((s) => s.id), ['conv-alpha', 'conv-beta'])
+    assert.deepEqual(summaries.map((s) => s.id.slice(s.id.indexOf('|') + 1).split('/').pop()), ['conv-alpha', 'conv-beta'])
     assert.equal(summaries[0].title, '合成提问一', '源侧无标题 → 首问兜底')
     assert.equal(summaries[0].directory, null)
   }))
@@ -218,7 +221,7 @@ test('readTodayDb：解不开的记录（外置 blob）计入 undecodable，不�
     assert.ok(got)
     assert.equal(got.undecodable, 1, 'blob 包装解不开 → 计数')
     assert.equal(got.sessions.length, 1)
-    assert.equal(got.sessions[0].id, 'conv-ok')
+    assert.equal(got.sessions[0].conversationId, 'conv-ok')
   }))
 
 test('readTodayDb：CRC 校验失败的日志帧计入 badFrames（不再被静默丢掉）', () =>
@@ -378,7 +381,7 @@ test('import today：首导落盘（计数透出 olderUncachedSegments），重�
     // 选择性补导（新 registry：证明 sessionIds 过滤生效而不是撞幂等）
     process.env.DSH_HOME = join(root, 'dsh-home-fresh')
     const fresh = makeHost()
-    const selected = await fresh.execute({ path: dbDir, sessionIds: ['conv-beta'] })
+    const selected = await fresh.execute({ path: dbDir, sessionIds: ['https://api.example.test|user-synth/conv-beta'] })
     assert.equal(selected.imported, 1)
     assert.equal(fresh.persistence.sessions.size, 1)
 
@@ -467,13 +470,13 @@ test('import today：往上翻补回更早的轮不重复追加，上报 olderTu
     rewriteTodayDb(dbDir, [1, 2, 3, 4], { file: '000002.log' })
     const scrolled = await run()
     assert.equal(scrolled.alreadyImported, 1)
-    assert.equal(scrolled.results[0].olderTurnsSkipped, 2)
+    assert.equal(scrolled.results[0].olderTurnsSkipped, 4, '补回的 4 轮都早于边界，逐个上报')
     assert.deepEqual(prompts(), ['Q3,Q4'])
     // 补回旧轮的同时又多了新轮：只续写新轮
     rewriteTodayDb(dbDir, [1, 2, 3, 4, 5], { file: '000003.log' })
     const both = await run()
     assert.equal(both.results[0].appendedTurns, 1)
-    assert.equal(both.results[0].olderTurnsSkipped, 2)
+    assert.equal(both.results[0].olderTurnsSkipped, 4)
     assert.deepEqual(prompts()[0], 'Q3,Q4,Q5')
     // force：另铸一份完整副本（含被跳过的更早轮），原会话保留
     const forced = await run({ force: true })
@@ -557,7 +560,7 @@ test('import today：首轮是空提问时面板标题与导入后标题一致�
   try {
     // 首轮是孤儿 assistant（空提问），往上翻才补回 Q1：面板标题取首条用户提问
     rewriteTodayDb(dbDir, [1], { extraMessages: [orphan, earlyUser] })
-    const summary = readTodaySessionSummaries(dbDir).find((s) => s.id === 'conv-orphan')
+    const summary = readTodaySessionSummaries(dbDir).find((s) => s.id === 'https://api.example.test|user-synth/conv-orphan')
     await run()
     const target = persistence.sessions.get('import-conv-orphan')
     const pinned = target.events.find((e) => e.type === 'session/title')

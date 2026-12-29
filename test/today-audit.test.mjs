@@ -1,0 +1,325 @@
+// test/today-audit.test.mjs — PR #144 对抗性回归：统计聚合、scopeKey 隔离、移动窗口续写与稳定游标
+//
+// 全部夹具合成（字段形状取自真实样本的字段清单，零真实正文）。每条用例对应一个可复现的
+// 失败条件，先红后绿。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { joinForPlatform } from '../lib/convert/util.mjs'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+import { apply } from '../lib/index.mjs'
+import { convertTodayDb, convertTodaySession, extractTodaySessions } from '../lib/convert/today.mjs'
+import { todayUserDataDirs } from '../lib/sources/today.mjs'
+import { makeCtx, chatDef } from './_support/fake-host.mjs'
+import { freshDshHome } from './_support/tmp-db.mjs'
+import { dataRecordKey, logFile, ssv, v8Value } from './_support/leveldb-fixture.mjs'
+import { assertSeqContinuity } from './_support/session-invariants.mjs'
+
+const T0 = Date.parse('2026-12-01T10:00:00.000Z')
+const iso = (offsetSeconds) => new Date(T0 + offsetSeconds * 1000).toISOString()
+const text = (s) => [{ messageType: 'text', content: { text: s } }]
+
+function msg(overrides) {
+  const order = overrides.order ?? 0
+  return {
+    id: overrides.id ?? 'msg_aw_' + (overrides.role || 'x') + '_' + order,
+    conversationId: overrides.conversationId ?? 'conv-synth',
+    threadId: overrides.threadId ?? 'thread-synth',
+    cursor: overrides.cursor ?? 'cur-' + order,
+    role: overrides.role ?? 'user',
+    state: overrides.state ?? 'completed',
+    isFinal: overrides.isFinal ?? true,
+    originClientMessageId: 'tc:task:' + order,
+    createdAt: overrides.createdAt ?? iso(order),
+    updatedAt: overrides.updatedAt ?? overrides.createdAt ?? iso(order),
+    scopeKey: overrides.scopeKey ?? 'https://api.example.test|acct-A',
+    segmentId: overrides.segmentId ?? 'seg-1',
+    segmentOrder: order,
+    body: { parts: overrides.parts ?? text(overrides.text ?? 'M' + order) },
+  }
+}
+
+const rec = (value, key) => ({ key: key ?? dataRecordKey(6, 1, String(value.id)), value })
+const segment = (conversationId, { id = 'seg-1', hasMoreOlder = true, scopeKey = 'https://api.example.test|acct-A' } = {}) => ({
+  scopeKey, conversationId, id, oldestOrder: 0, newestOrder: 10,
+  hasMoreOlder, hasMoreNewer: false, createdAt: iso(-3600), updatedAt: iso(10),
+})
+
+// ── E. 统计：unknownMessageTypes 聚合 + 重复分段计数 ───────────────────────────────
+
+test('extractTodaySessions：unknownMessageTypes 在多个会话间累加，不被后一个会话覆盖', () => {
+  const { sessions, stats } = extractTodaySessions({ records: [
+    rec(msg({ id: 'u1', conversationId: 'convA', role: 'user', order: 0, parts: [
+      text('Q1')[0], { messageType: 'widget_alpha', content: {} },
+    ] })),
+    rec(msg({ id: 'u2', conversationId: 'convB', role: 'user', order: 0, parts: [
+      text('Q2')[0], { messageType: 'widget_alpha', content: {} }, { messageType: 'widget_beta', content: {} },
+    ] })),
+  ] })
+  assert.equal(sessions.length, 2)
+  assert.equal(stats.unknownParts, 3)
+  assert.deepEqual(stats.unknownMessageTypes, { widget_alpha: 2, widget_beta: 1 }, '跨会话按类型累加')
+})
+
+test('extractTodaySessions：同一会话重复分段元数据只计一次 olderUncachedSegments', () => {
+  const { sessions, stats } = extractTodaySessions({ records: [
+    rec(msg({ id: 'u1', conversationId: 'convA', role: 'user', order: 0 })),
+    rec(segment('convA', { id: 'seg-1' }), dataRecordKey(6, 6, 'seg-1')),
+    // LevelDB 多版本 / 重复日志帧：同一 segment id 再次出现
+    rec(segment('convA', { id: 'seg-1' }), dataRecordKey(6, 6, 'seg-1-v2')),
+    rec(segment('convA', { id: 'seg-2' }), dataRecordKey(6, 6, 'seg-2')),
+  ] })
+  assert.equal(sessions[0].cachedSegments, 2, '分段按 id 去重')
+  assert.equal(sessions[0].olderUncached, 2, 'seg-1 + seg-2')
+  assert.equal(stats.olderUncachedSegments, 2, '同一分段重复记录不能重复计数')
+})
+
+test('extractTodaySessions：单会话/批量导入时 olderUncachedSegments 语义稳定', () => {
+  const db = { records: [
+    rec(msg({ id: 'u1', conversationId: 'convA', role: 'user', order: 0 })),
+    rec(msg({ id: 'u2', conversationId: 'convB', role: 'user', order: 0 })),
+    rec(segment('convA', { id: 'seg-1' }), dataRecordKey(6, 6, 'seg-1')),
+    rec(segment('convB', { id: 'seg-2' }), dataRecordKey(6, 6, 'seg-2')),
+    rec(segment('convB', { id: 'seg-2' }), dataRecordKey(6, 6, 'seg-2-dup')),
+  ] }
+  const { sessions, stats } = extractTodaySessions(db)
+  assert.equal(stats.olderUncachedSegments, 2, 'convA 1 段 + convB 1 段（重复记录只算一次）')
+  const a = sessions.find((s) => s.conversationId === 'convA')
+  const b = sessions.find((s) => s.conversationId === 'convB')
+  assert.equal(convertTodaySession(a).olderUncachedSegments, 1)
+  assert.equal(convertTodaySession(b).olderUncachedSegments, 1)
+  const { items } = convertTodayDb(db)
+  assert.equal(items.length, 2)
+  assert.equal(items.reduce((n, it) => n + (it.converted.olderUncachedSegments || 0), 0), stats.olderUncachedSegments,
+    '批量导入各会话计数之和 = 汇总计数')
+})
+
+// ── C. scopeKey 隔离：账号身份 ─────────────────────────────────────────────────────
+
+test('extractTodaySessions：不同 scopeKey 用相同 conversationId 时不能合并（独立账号）', () => {
+  const { sessions, stats } = extractTodaySessions({ records: [
+    rec(msg({ id: 'msg_aw_u1', conversationId: 'conv-shared', role: 'user', order: 0, text: '账号 A 提问', scopeKey: 'https://api.example.test|acct-A' })),
+    rec(msg({ id: 'msg_aw_a1', conversationId: 'conv-shared', role: 'assistant', order: 1, text: '账号 A 回答', scopeKey: 'https://api.example.test|acct-A' })),
+    rec(msg({ id: 'msg_aw_u1', conversationId: 'conv-shared', role: 'user', order: 0, text: '账号 B 提问', scopeKey: 'https://api.example.test|acct-B' })),
+    rec(msg({ id: 'msg_aw_a1', conversationId: 'conv-shared', role: 'assistant', order: 1, text: '账号 B 回答', scopeKey: 'https://api.example.test|acct-B' })),
+  ] })
+  assert.equal(sessions.length, 2, '两个账号的独立会话不能合并')
+  assert.equal(stats.duplicateMessages, 0, '不同账号的同 id 消息不是重复缓存，而是两份不同内容')
+  const texts = sessions.map((s) => s.messages.map((m) => m.body.parts[0].content.text).join('/')).sort()
+  assert.deepEqual(texts, ['账号 A 提问/账号 A 回答', '账号 B 提问/账号 B 回答'])
+  assert.equal(new Set(sessions.map((s) => s.id)).size, 2, 'DSH sourceId 必须可区分两个账号')
+})
+
+test('extractTodaySessions：同 scopeKey 同 conversationId 下相同消息 id 仍按 id 去重', () => {
+  const { sessions, stats } = extractTodaySessions({ records: [
+    rec(msg({ id: 'msg_aw_u1', conversationId: 'conv-same', role: 'user', order: 0, text: 'Q1' })),
+    rec(msg({ id: 'msg_aw_u1', conversationId: 'conv-same', role: 'user', order: 0, text: 'Q1' }), dataRecordKey(6, 1, 'dup-key')),
+  ] })
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].messages.length, 1)
+  assert.equal(stats.duplicateMessages, 1)
+})
+
+test('extractTodaySessions：D. Linux 按 XDG_CONFIG_HOME 定位应用 userData（绝对路径）', () => {
+  const dirs = todayUserDataDirs('/home/tester', { XDG_CONFIG_HOME: '/custom/xdg' }, 'linux')
+  assert.equal(dirs[0], joinForPlatform('linux', '/custom/xdg', 'Today CN'), 'Electron 默认 Linux appData 遵循 XDG_CONFIG_HOME')
+  const rel = todayUserDataDirs('/home/tester', { XDG_CONFIG_HOME: 'relative/cfg' }, 'linux')
+  const fallback = joinForPlatform('linux', '/home/tester', '.config', 'Today CN')
+  assert.equal(rel[0], fallback, '相对路径的 XDG_CONFIG_HOME 不当作绝对路径')
+})
+
+// ── A. 移动窗口增量：稳定续写边界，不因未完成轮/同事件数改写而永久漏导 ────────────────
+
+const DB_DIRNAME = 'http_today-desktop.localhost_0.indexeddb.leveldb'
+
+function writeDb(dir, messages, { file = '000001.log', segments = [] } = {}) {
+  mkdirSync(dir, { recursive: true })
+  const entries = messages.map((value, i) => ({ key: dataRecordKey(6, 1, 'k-' + i), value: Buffer.from(ssv(v8Value(value))) }))
+  segments.forEach((value, i) => entries.push({ key: dataRecordKey(6, 6, 'sk-' + i), value: Buffer.from(ssv(v8Value(value))) }))
+  writeFileSync(join(dir, file), logFile(entries))
+}
+
+function rewriteDb(dir, messages, { file = '000001.log', segments = [] } = {}) {
+  mkdirSync(dir, { recursive: true })
+  for (const name of readdirSync(dir)) rmSync(join(dir, name))
+  writeDb(dir, messages, { file, segments })
+}
+
+function setupWindow(messages, { segments = [] } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-today-audit-'))
+  const dir = join(root, 'IndexedDB', DB_DIRNAME)
+  writeDb(dir, messages, { segments })
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = freshDshHome('dsh-home-today-audit-')
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  const { stat } = ctx.fs
+  ctx.fs.stat = async (target) => {
+    const info = await stat.call(ctx.fs, target)
+    if (!info || info.type !== 'directory') return info
+    const st = statSync(target.displayPath)
+    return { ...info, size: st.size, version: String(st.mtimeMs) }
+  }
+  apply(ctx)
+  const def = chatDef(ctx, 'today')
+  const run = async (args = {}) => {
+    const value = await def.execute({ path: dir, ...args })
+    assert.deepEqual(validateJsonSchemaValue(def.output.schema, value), [])
+    return value
+  }
+  const prompts = () => [...persistence.sessions.values()].map((s) => s.events
+    .filter((e) => e.type === 'user/message' && e.data.source.kind === 'user')
+    .map((e) => e.data.content[0].text))
+  const assistantTexts = () => [...persistence.sessions.values()].map((s) => s.events
+    .filter((e) => e.type === 'assistant/message')
+    .map((e) => e.data.message.content.map((c) => c.text).join('|')))
+  const importsFile = () => join(process.env.DSH_HOME, 'dsh-chat-import', 'imports.json')
+  return { root, dir, prevHome, run, prompts, assistantTexts, persistence, importsFile }
+}
+
+function conv(orders, id = 'conv-win') {
+  return orders.flatMap((n) => [
+    msg({ id: 'msg_aw_u' + n, conversationId: id, role: 'user', order: n * 2, text: 'Q' + n }),
+    msg({ id: 'msg_aw_a' + n, conversationId: id, role: 'assistant', order: n * 2 + 1, text: 'A' + n }),
+  ])
+}
+
+test('A1：用户消息先导入，assistant 回复后出现（同轮内补全）', async () => {
+  const initial = [msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' })]
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence } = setupWindow(initial)
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts(), [['Q1']])
+    assert.deepEqual(assistantTexts(), [[]])
+    rewriteDb(dir, [...initial, msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1' })])
+    const next = await run()
+    assert.equal(next.appended, 1, '同轮后到的 assistant 不能永久漏导')
+    assert.deepEqual(assistantTexts(), [['A1']])
+    assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('A2：assistant 从 in_progress 变为 completed（同 id、同事件数、同 createdAt）', async () => {
+  const inProgress = msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, state: 'in_progress', text: '部分回答' })
+  const completed = msg({
+    id: inProgress.id, conversationId: inProgress.conversationId, role: 'assistant', order: 1,
+    state: 'completed', text: '完整回答',
+  })
+  const initial = [msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' }), inProgress]
+  const { root, dir, prevHome, run, assistantTexts, persistence } = setupWindow(initial)
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(assistantTexts(), [['部分回答']])
+    rewriteDb(dir, [initial[0], completed])
+    const next = await run()
+    assert.equal(next.appended, 1, 'in_progress → completed 的正文更新必须续写，不能因同事件数被跳过')
+    assert.deepEqual(assistantTexts()[0].slice(-1), ['完整回答'])
+    assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('A3：同一消息 id 收到更新内容（事件数不变）', async () => {
+  const u1 = msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1-v1' })
+  const a1 = msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1' })
+  const { root, dir, prevHome, run, prompts } = setupWindow([u1, a1])
+  try {
+    assert.equal((await run()).imported, 1)
+    rewriteDb(dir, [msg({ id: u1.id, conversationId: u1.conversationId, role: 'user', order: 0, text: 'Q1-v2' }), a1])
+    const next = await run()
+    assert.equal(next.appended, 1, '相同轮数/相同事件数的正文改写不能静默丢失')
+    assert.ok(prompts()[0].includes('Q1-v2'))
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('A4：一轮收到多个 assistant step（后续 assistant 消息追加，轮时间不变）', async () => {
+  const initial = [
+    msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' }),
+    msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1-step1' }),
+  ]
+  const { root, dir, prevHome, run, assistantTexts } = setupWindow(initial)
+  try {
+    assert.equal((await run()).imported, 1)
+    rewriteDb(dir, [...initial, msg({ id: 'msg_aw_a2', conversationId: 'conv-win', role: 'assistant', order: 2, text: 'A1-step2' })])
+    const next = await run()
+    assert.equal(next.appended, 1, '同轮新增 assistant step 不能永久漏导')
+    assert.deepEqual(assistantTexts()[0], ['A1-step1', 'A1-step2'])
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('A5：新轮出现时缓存窗口正在移动（旧轮淘汰 + 新轮追加）', async () => {
+  const { root, dir, prevHome, run, prompts } = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2'])
+    rewriteDb(dir, conv([2, 3]))
+    const next = await run()
+    assert.equal(next.appended, 1)
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2', 'Q3'])
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// ── B. 相等时间戳 / 稳定游标 ────────────────────────────────────────────────────────
+
+test('B1：多个轮共享同一时间戳，且撞在上一窗口边界 → 稳定游标保证只续写新增轮', async () => {
+  const sameTime = iso(100)
+  const at = (role, id, order, textValue) => msg({
+    id, conversationId: 'conv-tie', role, order,
+    createdAt: sameTime, updatedAt: sameTime, text: textValue,
+    cursor: 'cursor-' + id,
+  })
+  const initial = [
+    at('user', 'msg_aw_u1', 0, 'Q1'), at('assistant', 'msg_aw_a1', 1, 'A1'),
+    at('user', 'msg_aw_u2', 2, 'Q2'), at('assistant', 'msg_aw_a2', 3, 'A2'),
+  ]
+  const { root, dir, prevHome, run, prompts, persistence } = setupWindow(initial)
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2'])
+    // 窗口移动：Q1/A1 淘汰；Q2/A2 留在边界；新增 Q3/A3 与 Q2 完全同一时间戳
+    rewriteDb(dir, [
+      at('user', 'msg_aw_u2', 2, 'Q2'), at('assistant', 'msg_aw_a2', 3, 'A2'),
+      at('user', 'msg_aw_u3', 4, 'Q3'), at('assistant', 'msg_aw_a3', 5, 'A3'),
+    ])
+    const next = await run()
+    assert.equal(next.appended, 1, '同时间戳的新轮必须靠稳定游标识别')
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2', 'Q3'])
+    assertSeqContinuity(persistence.sessions.get('import-conv-tie').events)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('B2：没有新游标的旧 registry 记录遇到变更时保守另铸副本，不误追加也不丢数据', async () => {
+  const { root, dir, prevHome, run, prompts, importsFile } = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await run()).imported, 1)
+    const data = JSON.parse(readFileSync(importsFile(), 'utf8'))
+    delete data.imports[Object.keys(data.imports)[0]].sessions['https://api.example.test|acct-A/conv-win'].turnWindow.messages
+    writeFileSync(importsFile(), JSON.stringify(data), 'utf8')
+    rewriteDb(dir, conv([2, 3]))
+    const next = await run()
+    assert.equal(next.results[0].status, 'appended', '旧记录无游标但时间窗口仍可安全续写时不误铸副本')
+    assert.equal(next.results[0].appendedTurns, 1)
+    assert.equal(prompts()[0].filter(Boolean).join(','), 'Q1,Q2,Q3')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})

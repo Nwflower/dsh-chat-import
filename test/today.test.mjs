@@ -176,7 +176,7 @@ test('extractTodaySessions：按 conversationId 分组、segmentOrder 排序、�
   }
   const { sessions, stats } = extractTodaySessions(db)
   assert.equal(sessions.length, 2)
-  assert.equal(sessions[0].id, 'convA', 'updatedAt 更新（T0+1s）的会话排前')
+  assert.equal(sessions[0].conversationId, 'convA', 'updatedAt 更新（T0+1s）的会话排前')
   assert.equal(sessions[0].turns[0].prompt, '问A', '顺序按 segmentOrder，不是记录顺序')
   assert.equal(stats.rawRecords, 4)
   assert.equal(stats.shapeRejected, 1, '不像消息也不像分段的记录计数（不静默）')
@@ -197,10 +197,10 @@ test('extractTodaySessions：segmentOrder 缺失时按 createdAt+id 兜底；重
     ...noOrder.map((value) => ({ key: ['s', 'convN', value.id], value })),
     ...dup.map((value) => ({ key: ['s', 'convD', value.id], value })),
   ] })
-  const convN = sessions.find((s) => s.id === 'convN')
+  const convN = sessions.find((s) => s.conversationId === 'convN')
   assert.equal(convN.turns[0].prompt, '第一问', '同缺 order 时按时间排序')
   assert.equal(stats.duplicateOrder, 1)
-  const convD = sessions.find((s) => s.id === 'convD')
+  const convD = sessions.find((s) => s.conversationId === 'convD')
   assert.equal(convD.turns.length, 1, '重复 order 不拆轮：user 开轮、assistant 并入')
 })
 
