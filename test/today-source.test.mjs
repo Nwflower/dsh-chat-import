@@ -466,17 +466,18 @@ test('import today：往上翻补回更早的轮不重复追加，上报 olderTu
   try {
     assert.equal((await run()).imported, 1)
     assert.deepEqual(prompts(), ['Q3,Q4'])
-    // 往上翻补回更早的轮 1、2：append-only 会话插不进去，只上报 olderTurnsSkipped
+    // 往上翻补回更早的轮 1、2：append-only 会话插不进去，只上报 olderTurnsSkipped。
+    // 口径与共用状态机（D29）一致：只计**从未导入过**的轮（1、2），已导入的 3、4 不算补回。
     rewriteTodayDb(dbDir, [1, 2, 3, 4], { file: '000002.log' })
     const scrolled = await run()
     assert.equal(scrolled.alreadyImported, 1)
-    assert.equal(scrolled.results[0].olderTurnsSkipped, 4, '补回的 4 轮都早于边界，逐个上报')
+    assert.equal(scrolled.results[0].olderTurnsSkipped, 2, '补回的 2 轮早于已导入起点，逐个上报')
     assert.deepEqual(prompts(), ['Q3,Q4'])
     // 补回旧轮的同时又多了新轮：只续写新轮
     rewriteTodayDb(dbDir, [1, 2, 3, 4, 5], { file: '000003.log' })
     const both = await run()
     assert.equal(both.results[0].appendedTurns, 1)
-    assert.equal(both.results[0].olderTurnsSkipped, 4)
+    assert.equal(both.results[0].olderTurnsSkipped, 2)
     assert.deepEqual(prompts()[0], 'Q3,Q4,Q5')
     // force：另铸一份完整副本（含被跳过的更早轮），原会话保留
     const forced = await run({ force: true })

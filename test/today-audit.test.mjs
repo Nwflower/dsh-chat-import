@@ -306,6 +306,52 @@ test('B1：多个轮共享同一时间戳，且撞在上一窗口边界 → 稳�
   }
 })
 
+test('B3：改写边界轮只重放该轮——更早的轮不重复追加', async () => {
+  const { root, dir, prevHome, run, prompts } = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await run()).imported, 1)
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2'])
+    // 第二轮的提问被原地改写（同 id、同事件数）：只有该轮需要重放
+    rewriteDb(dir, [
+      msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 2, text: 'Q1' }),
+      msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 3, text: 'A1' }),
+      msg({ id: 'msg_aw_u2', conversationId: 'conv-win', role: 'user', order: 4, text: 'Q2-v2' }),
+      msg({ id: 'msg_aw_a2', conversationId: 'conv-win', role: 'assistant', order: 5, text: 'A2' }),
+    ])
+    const next = await run()
+    assert.equal(next.appended, 1)
+    assert.equal(next.results[0].appendedTurns, 1, '只重放被改写的边界轮，更早的轮不重复追加')
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2', 'Q2-v2'])
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('B4：源未变的二次导入不虚报 olderTurnsSkipped；真正补回的旧轮只计未导入过的', async () => {
+  const { root, dir, prevHome, run } = setupWindow(conv([3, 4]))
+  try {
+    assert.equal((await run()).imported, 1)
+    // 同内容换文件重写（模拟 LevelDB 轮换）：源没变，3、4 轮早已导入，不能再报「补回旧轮」
+    rewriteDb(dir, conv([3, 4]), { file: '000002.log' })
+    const again = await run()
+    assert.equal(again.alreadyImported, 1)
+    assert.equal(again.results[0].olderTurnsSkipped, undefined, '已导入过的旧轮不是补回，不能重复上报')
+    // 真正往上翻补回 1、2 轮：只有这两轮没进过会话，如实上报 2
+    rewriteDb(dir, conv([1, 2, 3, 4]), { file: '000003.log' })
+    const scrolled = await run()
+    assert.equal(scrolled.results[0].alreadyImported, true)
+    assert.equal(scrolled.results[0].olderTurnsSkipped, 2, '补回的 1、2 轮早于已导入起点')
+    // 再导一次（源仍没变）：2 轮依旧早于已导入起点，与共用状态机同口径持续上报
+    rewriteDb(dir, conv([1, 2, 3, 4]), { file: '000004.log' })
+    const third = await run()
+    assert.equal(third.results[0].olderTurnsSkipped, 2)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('B2：没有新游标的旧 registry 记录遇到变更时保守另铸副本，不误追加也不丢数据', async () => {
   const { root, dir, prevHome, run, prompts, importsFile } = setupWindow(conv([1, 2]))
   try {
