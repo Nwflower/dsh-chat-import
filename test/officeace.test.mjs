@@ -196,7 +196,7 @@ test('convertOfficeaceJson: 孤儿结果 / 重复结果 / 重复调用 / 缺 id 
   assert.equal(out.orphanResults, 1, '孤儿结果计数')
   assert.equal(out.duplicateToolResults, 1, '重复结果计数')
   assert.equal(out.duplicateCalls, 1)
-  assert.equal(out.skipped, 1, '无 id 的调用计入 skipped')
+  assert.equal(out.skipped, 4, '无 id 调用 + 孤儿结果 + 重复结果 + 重复调用都计入 skipped')
   const calls = out.turns[0].steps.flatMap((s) => s.toolCalls)
   assert.deepEqual(calls.map((c) => c.id), ['call_x'])
   const results = out.turns[0].steps.flatMap((s) => s.toolResults)
@@ -301,7 +301,7 @@ test('convertOfficeaceJson: 不同 invocationId 的正文不混在一起（先�
   assert.deepEqual(texts, ['First answer.', 'Second answer.'])
   assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
 
-  // 交错到达：A 的两块中间夹着 B 的两块，各自按 invocation 归并、不互相拼接
+  // 交错到达：A 与 B 的增量按源 seq 严格保序，不按 invocationId 延迟缓冲后重排
   const interleaved = [
     ev(1, 'turn.started', { content: '交错调用' }),
     textDelta(2, 'A', { invocationId: 'inv-A' }),
@@ -314,7 +314,7 @@ test('convertOfficeaceJson: 不同 invocationId 的正文不混在一起（先�
   ]
   const mixed = convertOfficeaceJson(events(interleaved), { officeaceId: THREAD })
   const mixedTexts = mixed.turns[0].steps.flatMap((s) => s.content.filter((c) => c.type === 'text').map((c) => c.text))
-  assert.deepEqual(mixedTexts.sort(), ['AB', 'ab'])
+  assert.deepEqual(mixedTexts, ['A', 'a', 'B', 'b'])
   assert.deepEqual(validateSessionEvents(mixed.events), { ok: true, problems: [] })
 })
 
@@ -524,9 +524,9 @@ test('import_chat 集成（必须修 1）：不同 invocation 的正文各自成
   assert.equal(result.turns, 2)
   const texts = assistantTexts(persistence.sessions.get(result.sessionId))
   // 失效形态是 'First answer.Second answer.'（同 invocation 被拆开、跨 invocation 被拼一起）
-  // 与交错的 'ABab' 串块——这里必须是四条各自成块
+  // 与交错的 'ABab' 串块——这里必须按源 seq 逐块保序落盘
   assert.deepEqual(texts.slice(0, 2), ['First answer.', 'Second answer.'])
-  assert.deepEqual(texts.slice(2).sort(), ['AB', 'ab'], '失效形态是 AABB / aabb 这类跨调用拼接')
+  assert.deepEqual(texts.slice(2), ['A', 'a', 'B', 'b'], '失效形态是按 invocation 重排成 AABB / aabb')
 })
 
 test('import_chat 集成（必须修 2）：分片重叠的重复事件去重，正文不拼两遍、不多出空轮', async () => {

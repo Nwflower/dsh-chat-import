@@ -275,6 +275,24 @@ export interface ImportReport extends DecisionReport {
   /** Cherry Studio 流式快照折叠丢弃的记录条数与内容载荷总字符数（>0 才占键）。 */
   collapsedSnapshots?: number
   collapsedChars?: number
+  /** AutoClaw neutral-session 物化投影折叠的记录条数与正文总字符数（reasoning / tool_call / answer 与 assistant 逐字重复，>0 才占键）。 */
+  collapsedProjections?: number
+  collapsedProjectionChars?: number
+  /** Today：源侧更早的历史分段未缓存在本地（messageSegments.hasMoreOlder）的段数（>0 才占键）。 */
+  olderUncachedSegments?: number
+  /** OfficeAce：缺 turn.started 前置、补空轮承载的内容片段数（>0 才占键）。 */
+  missingTurnStarts?: number
+  /** OfficeAce：未正常收尾（标 aborted）的轮次数（>0 才占键）。 */
+  nonCompletedTurns?: number
+  /** Qwen 二代（agents.db 的 UIMessage parts）：认不出的 part 数（>0 才占键）。 */
+  unknownParts?: number
+  /** Qwen 二代：parts 解析失败（非 JSON 数组）而被跳过的消息数（>0 才占键）。 */
+  unparsableParts?: number
+  /** Copilot CLI / AutoClaw 等事件流的降级计数（>0 才占键）：认不出的事件类型、未落地的附件、无声明的调用、无调用的结果。 */
+  unknownEvents?: number
+  droppedAttachments?: number
+  unannouncedToolCalls?: number
+  orphanResults?: number
   /**
    * Codex Desktop「导入外部 agent 会话」展平信封的还原计数（任一 > 0 才占键）：
    * calls = 还原的 tool-call 数、results = 配上调用的结果数、
@@ -347,8 +365,17 @@ export interface BatchImportResult {
   results: BatchItemResult[]
 }
 
-/** 预览条目（零副作用）：local-jsonl 额外带三级探测结果。 */
-export interface PreviewEntry {
+/**
+ * 预览条目（零副作用）：local-jsonl 额外带三级探测结果。
+ * 降级计数继承 ImportReport（与落盘结果同表）——预览漏斗透出哪些，这里就声明哪些。
+ */
+export interface PreviewEntry extends Partial<Pick<ImportReport,
+  'missingToolInputs' | 'missingToolOutputs' | 'droppedToolResultBlocks' | 'droppedMalformedOutputs'
+  | 'droppedMalformedArgs' | 'metaMessages' | 'toolUseResultsMerged' | 'backendToolCalls'
+  | 'droppedInjected' | 'resetBoundaries' | 'unknownEvents' | 'droppedAttachments'
+  | 'unannouncedToolCalls' | 'orphanResults' | 'collapsedSnapshots' | 'collapsedChars'
+  | 'collapsedProjections' | 'collapsedProjectionChars' | 'olderUncachedSegments'
+  | 'missingTurnStarts' | 'nonCompletedTurns' | 'unknownParts' | 'unparsableParts'>> {
   title?: string
   cwd?: string
   cwdRemap?: CwdRemapReport
@@ -358,11 +385,6 @@ export interface PreviewEntry {
   toolCalls?: number
   skipped?: number
   skipReason?: string
-  missingToolInputs?: number
-  missingToolOutputs?: number
-  droppedToolResultBlocks?: number
-  collapsedSnapshots?: number
-  collapsedChars?: number
   detectedFormat?: string
   detectedBy?: 'override' | 'marker' | 'path-hint' | 'content'
   bundle?: boolean
