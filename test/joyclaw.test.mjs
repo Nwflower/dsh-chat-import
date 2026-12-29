@@ -13,7 +13,7 @@ import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertJoyclawJson } from '../lib/convert/joyclaw.mjs'
 import { openclawDisplayNames } from '../lib/convert/openclaw.mjs'
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
-import { joyclawSource, openclawSource } from '../lib/discovery/jsonl.mjs'
+import { joyclawSource, openclawSource, joyclawStateDirs } from '../lib/discovery/jsonl.mjs'
 import { FORMATS, defaultRoots, fileFormatsForPath, sourceOf } from '../lib/discovery/registry.mjs'
 import { discoverSessions, clearScanCache } from '../lib/discovery.mjs'
 import { apply } from '../lib/index.mjs'
@@ -265,6 +265,19 @@ test('import_chat joyclaw：sessions.json 缺失时标题同口径回退首条�
   const pinned = persistence.sessions.get(result.sessionId).events.find((e) => e.type === 'session/title')
   assert.match(pinned && pinned.data.title, /请检查构建/)
   assert.doesNotMatch(pinned && pinned.data.title, /内置会话名/)
+})
+
+test('发现层：JoyClaw 官方 macOS 版（~/Library/Application Support/JoyClaw/state/agents）也在默认根内', () => {
+  // 证据：JoyClaw 0.2.1 安装包自带 darwin-locale-sync / 卸载 .command（~/Library/Application Support/
+  // JoyClaw/state）与 auto-updater 的 darwin 分支 —— macOS 是第一方发布平台。
+  const macDirs = joyclawStateDirs('/Users/u', {}, 'darwin')
+  assert.deepEqual(macDirs, ['/Users/u/Library/Application Support/JoyClaw/state/agents'])
+  assert.equal(joyclawStateDirs('/Users/u', { APPDATA: 'C:/elsewhere' }, 'darwin')[0],
+    '/Users/u/Library/Application Support/JoyClaw/state/agents', 'darwin 不用 APPDATA')
+  assert.deepEqual(joyclawStateDirs('/home/u', { XDG_CONFIG_HOME: '/cfg' }, 'linux'), [], 'Linux 无官方安装包，不给默认根')
+  // Windows 行为不变
+  const winRoot = defaultRoots({ home: hostAbs('C:/Users/u'), env: { APPDATA: hostAbs('C:/Users/u/AppData/Roaming') } }).joyclaw
+  assert.equal(winRoot, ROOT)
 })
 
 test('发现层：默认根、路径独占、目录扫描只读 JoyClaw 转录且标题取 sessions.json', async () => {

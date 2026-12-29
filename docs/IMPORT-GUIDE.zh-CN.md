@@ -29,7 +29,7 @@
 | `zcode` | z.ai zcode db.sqlite (~/.zcode/cli/db) or zcode://<sessionId> |
 | `grokbuild` | Grok Build session directory (summary.json + chat_history.jsonl) |
 | `openclaw` | OpenClaw session JSONL (~/.openclaw/agents) |
-| `joyclaw` | JoyClaw session JSONL (%APPDATA%/JoyClaw/state/agents) |
+| `joyclaw` | JoyClaw session JSONL (%APPDATA%/JoyClaw/state/agents; macOS: ~/Library/Application Support/JoyClaw/state/agents) |
 | `jcode` | jcode session JSON (~/.jcode/sessions) |
 | `hermes` | Hermes db state.db (~/.hermes) |
 | `pi` | Pi session JSONL (~/.pi/agent/sessions) |
