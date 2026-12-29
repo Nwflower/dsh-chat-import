@@ -412,6 +412,18 @@ test('import_goose 幂等：重复导入同一库只落盘一次', async () => {
   assert.equal(persistence.sessions.size, 2)
 })
 
+test('import_goose fullHistory 换值不虚报 argsChanged（未声明支持该开关的多会话源）', async () => {
+  const dbPath = makeGooseDb(gooseFixtureSessions())
+  const { ctx } = makeCtx({})
+  apply(ctx)
+  const def = chatDef(ctx, 'goose')
+  const first = await def.execute({ path: dbPath })
+  assert.equal(first.imported, 2)
+  const flipped = await def.execute({ path: dbPath, fullHistory: true })
+  assert.equal(flipped.alreadyImported, 2, 'goose 不消费 fullHistory → 源未变时照常跳过')
+  assert.equal(flipped.results.every((r) => r.argsChanged === undefined), true, '不得把通用 fullHistory 兜底误报成参数变化')
+})
+
 test('import_goose 读不到 Goose 库：失败大声抛错', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-goose-bad-'))
   const bogus = join(dir, 'sessions.db')

@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">新增功能</h3>
+
+- **新增 AutoClaw 会话导入（`format: "autoclaw"`）**：AutoClaw（智谱 zwork 桌面端）把会话正文写进按账户的 `runtime.sqlite`（`<userData>/AutoClaw[-official|-oversea-official]/accounts/<account>/runtime`，WAL 模式须带 `-wal` 边车）。发现层与导入层同时覆盖三个发行通道目录与旧版 `<userData>/runtime` 布局，单库/账户目录/数据根均可导入，并支持 `sessionIds` 过滤与 `fullHistory`。转换器按 `neutral-session-entry-v2` 的真实存储契约还原：一条 assistant 消息被源端物化为独立 `reasoning` / `tool_call` / `answer` 记录（正文逐字重复，本机 2 会话 1189 条实测 198/198、329/329、3/3 命中），折叠这些冗余投影后保留完整正文、工具调用与结果配对、token 用量、源时间戳和 run 终态（中断轮如实标 aborted）；折叠条数与字符数、跳过的宿主注入上下文、无内联字节的附件引用与未知事件均计数上报，不静默丢弃。一库多会话来源的降级计数现在在预览与批量条目里统一透出。
+
+<h3 id="en-unreleased">New Features</h3>
+
+- **AutoClaw session import (`format: "autoclaw"`)**: AutoClaw (Zhipu's zwork desktop app) stores conversations in per-account `runtime.sqlite` databases (`<userData>/AutoClaw[-official|-oversea-official]/accounts/<account>/runtime`, WAL mode — keep the `-wal` sidecar). Discovery and import cover all three channel directories plus the legacy `<userData>/runtime` layout, accept a database file, account directory or data root, and support `sessionIds` filtering and `fullHistory`. The converter follows the real `neutral-session-entry-v2` storage contract: AutoClaw materializes each assistant message as separate `reasoning`, `tool_call` and `answer` rows whose text duplicates the assistant body (198/198, 329/329 and 3/3 exact matches across 2 real sessions / 1189 entries). Collapsing these redundant projections preserves full prose, tool call/result pairing, token usage, source timestamps and run status (interrupted turns are marked aborted); collapsed counts and characters, skipped host-injected context, attachment references with no inline bytes and unknown events are all reported rather than silently dropped. Degraded counters on multi-session sources now surface uniformly in previews and batch entries.
+
 ## [0.27.3] - 2026-12-27
 
 [中文](#cn-0.27.3) | [English](#en-0.27.3)

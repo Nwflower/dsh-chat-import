@@ -53,6 +53,7 @@
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
+| `autoclaw` | AutoClaw (zwork) db runtime.sqlite (<app data>/AutoClaw*/accounts/<account>/runtime) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` 本身不是来源，而是没有来源认领这个文件时的兜底入口。它会自动识别 `dsh` /
@@ -169,6 +170,23 @@ Codex 0.167+ 把已结束的历史会话压缩为 `rollout-*.jsonl.zst`，只有
 （带 `apiBlockIndex` 或无索引的互异单块 thinking / 正文 / 并行工具调用）按块分桶去重后
 按顺序拼回完整回复，避免丢正文或并行工具调用。折叠丢弃的冗余快照通过
 `collapsedSnapshots` 与 `collapsedChars` 上报。
+
+## AutoClaw
+
+`autoclaw` 读取 AutoClaw（智谱 zwork 桌面端）的按账户会话库
+`<userData>/AutoClaw[-official|-oversea-official]/accounts/<account>/runtime/runtime.sqlite`
+（并列兼容旧版 `<userData>/runtime/runtime.sqlite`）。`path` 可以是库文件、所在 `runtime` 目录、
+账户目录或 userData 根（数据根下逐账户扫描，单账户损坏只跳过并告警）。库为 WAL 模式，
+请连同 `runtime.sqlite-wal` 一起保留，以免漏掉尚未 checkpoint 的新会话。`sessionIds`
+可只导入指定会话。
+
+`neutral_session_entries` 会把同一条 assistant 消息物化为独立的 `reasoning`、`tool_call` 与
+`answer` 记录，正文与所属 assistant 逐字重复。转换器折叠这些冗余投影（上报
+`collapsedProjections` 与 `collapsedProjectionChars`），完整保留正文、思考、按 `toolCallId`
+配对的工具调用与结果、token 用量、源时间戳与 run 终态（中断的轮如实标 aborted）。宿主注入的
+`resource` 上下文跳过并计入 `droppedInjected`；附件引用没有内联字节，仅还原为文本引用并计入
+`droppedAttachments`。`compaction` 记录以 `firstKeptEntryId` 作为保留窗口起点，默认导入为 DSH
+原生压缩检查点（`fullHistory: true` 时不发）。
 
 ## 相关
 

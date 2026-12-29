@@ -28,6 +28,7 @@ function consumes(source) {
 
 // 实现面：format → 真正消费该开关的文件（转换器，或 opencode 家族共用的来源读取器）
 const IMPLEMENTATION = {
+  autoclaw: ['lib/convert/autoclaw.mjs'],
   claude: ['lib/convert/claude.mjs'],
   cline: ['lib/convert/cline.mjs'],
   codex: ['lib/convert/codex.mjs'],
