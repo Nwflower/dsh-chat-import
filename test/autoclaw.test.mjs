@@ -12,6 +12,8 @@ import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertAutoclawJson, autoclawUserDataDirs, AUTOCLAW_DB_NAME, AUTOCLAW_CHANNEL_DIRS } from '../lib/convert/autoclaw.mjs'
 import { joinForPlatform } from '../lib/convert/util.mjs'
 import { readAutoclawDb, readAutoclawDbSummaries, autoclawDbTargets } from '../lib/sources/autoclaw.mjs'
+import { attachConversionDetails } from '../lib/import-core.mjs'
+import { batchItem } from '../lib/import-batch.mjs'
 import { autoclawSource } from '../lib/discovery/sqlite.mjs'
 import { discoverSessions, clearScanCache, clearInflightScans, defaultRoots, FORMATS } from '../lib/discovery.mjs'
 import { DB_SUMMARY_FORMATS } from '../lib/discovery-host.mjs'
@@ -659,4 +661,215 @@ test('readAutoclawDb / Summaries：会话按更新时间数值序，不按文本
   const byId = readAutoclawDb(dbPath).reduce((acc, s) => ({ ...acc, [s.id]: s }), {})
   assert.equal(byId.bbbb.updatedAt, Date.parse('2026-01-01T10:00:00+08:00'), '带偏移形态折算为同一瞬间')
   assert.ok(byId.aaaa.updatedAt > byId.cccc.updatedAt && byId.cccc.updatedAt > byId.bbbb.updatedAt)
+})
+
+// ── 5. 审计回归：投影一对一匹配 / data.text 回退边界 / run 状态词表 / ZWORK_USER_DATA ──
+
+test('convertAutoclawJson：重复投影不得共用同一 assistant 槽位（reasoning / tool_call / answer）', () => {
+  const e = (seq, type, data) => entry(seq, type, data, { entryId: `dup:${type}:${seq}` })
+  // 1) 两个相同的 assistant reasoning 块，只有一条 reasoning 投影 → 折 1 条，另一块正文保留
+  const dupReason = minimalSession([
+    e(1, 'request', { text: 'q1' }),
+    e(2, 'reasoning', { text: 'SAME' }),
+    e(3, 'assistant', { text: '', content: [{ type: 'reasoning', text: 'SAME' }, { type: 'reasoning', text: 'SAME' }, { type: 'text', text: 'a1' }], toolCalls: [] }),
+    e(4, 'answer', { text: 'a1' }),
+  ])
+  const outR = convertAutoclawJson(JSON.stringify(dupReason))
+  assert.equal(outR.collapsedProjections, 2, '1 reasoning + 1 answer')
+  assert.equal(outR.collapsedProjectionChars, 4 + 2)
+  assert.deepEqual(outR.events.find((x) => x.type === 'assistant/message').data.message.content
+    .filter((b) => b.type === 'reasoning').map((b) => b.text), ['SAME', 'SAME'])
+
+  // 2) 同一 assistant 声明一次调用，却出现两条相同 tool_call 投影 → 只折 1 条，第二条保留
+  const dupCall = minimalSession([
+    e(1, 'request', { text: 'q2' }),
+    e(2, 'assistant', { text: '', content: [], toolCalls: [{ id: 'c1', name: 'read', input: { p: 'a' } }] }),
+    e(3, 'tool_call', { toolCallId: 'c1', toolName: 'read', input: { p: 'a' } }),
+    e(4, 'tool_call', { toolCallId: 'c1', toolName: 'read', input: { p: 'a' } }),
+    e(5, 'tool_result', { toolCallId: 'c1', content: 'ok', status: 'success' }),
+  ])
+  const outC = convertAutoclawJson(JSON.stringify(dupCall))
+  assert.equal(outC.collapsedProjections, 1)
+  assert.equal(outC.toolCalls, 2)
+  assertEnvelopeHygiene(outC.events)
+
+  // 3) 两条相同 answer 投影对着同一个 assistant 答复 → 只折 1 条，第二条正文补回
+  const dupAnswer = minimalSession([
+    e(1, 'request', { text: 'q3' }),
+    e(2, 'assistant', { text: 'SAME ANSWER', content: [{ type: 'text', text: 'SAME ANSWER' }], toolCalls: [] }),
+    e(3, 'answer', { text: 'SAME ANSWER' }),
+    e(4, 'answer', { text: 'SAME ANSWER' }),
+  ])
+  const outA = convertAutoclawJson(JSON.stringify(dupAnswer))
+  assert.equal(outA.collapsedProjections, 1)
+  const texts = outA.events.filter((x) => x.type === 'assistant/message')
+    .flatMap((x) => x.data.message.content).filter((b) => b.type === 'text').map((b) => b.text)
+  assert.equal(texts.filter((t) => t === 'SAME ANSWER').length, 2)
+  assertEnvelopeHygiene(outA.events)
+})
+
+test('convertAutoclawJson：data.text 回退覆盖空数组与全不支持块，合法正文不重复；answer 不误折空槽', () => {
+  const e = (seq, type, data) => entry(seq, type, data, { entryId: `tf:${type}:${seq}` })
+  const textsOf = (out) => out.events.filter((x) => x.type === 'assistant/message')
+    .flatMap((x) => x.data.message.content).filter((b) => b.type === 'text').map((b) => b.text)
+  assert.deepEqual(textsOf(convertAutoclawJson(JSON.stringify(minimalSession([
+    e(1, 'request', { text: 'q' }), e(2, 'assistant', { text: 'FALLBACK', content: [], toolCalls: [] }),
+  ])))), ['FALLBACK'], '空 content 数组回退 data.text')
+  assert.deepEqual(textsOf(convertAutoclawJson(JSON.stringify(minimalSession([
+    e(1, 'request', { text: 'q' }), e(2, 'assistant', { text: 'FALLBACK', content: [{ type: 'image', url: 'x' }], toolCalls: [] }),
+  ])))), ['FALLBACK'], '全不支持块回退 data.text')
+  assert.deepEqual(textsOf(convertAutoclawJson(JSON.stringify(minimalSession([
+    e(1, 'request', { text: 'q' }), e(2, 'assistant', { text: 'SAME', content: [{ type: 'text', text: 'SAME' }], toolCalls: [] }),
+  ])))), ['SAME'], '合法正文不重复追加')
+  // data.text 只作为整段答复串、content 不含正文时，answer 不得对着不存在的正文槽位误折
+  const out = convertAutoclawJson(JSON.stringify(minimalSession([
+    e(1, 'request', { text: 'q' }), e(2, 'assistant', { text: '', content: [{ type: 'reasoning', text: 'r' }], toolCalls: [] }),
+    e(3, 'answer', { text: '' }),
+  ])))
+  assert.equal(out.collapsedProjections === undefined || out.collapsedProjections === 0, true)
+})
+
+test('convertAutoclawJson：work_runs.status CHECK 词表全量 aborted 判别，completed/merged 正常', () => {
+  const aborted = ['queued', 'running', 'waiting_approval', 'failed', 'interrupted', 'stopping', 'stopped', 'cancelled']
+  for (const status of aborted) {
+    const out = convertAutoclawJson(JSON.stringify(minimalSession([
+      entry(1, 'request', { text: 'q' }, { entryId: 'st:request' }),
+      entry(2, 'assistant', { text: 'a', content: [{ type: 'text', text: 'a' }], toolCalls: [] }, { entryId: 'st:assistant' }),
+    ], { status })))
+    assert.equal(out.events.find((x) => x.type === 'turn/end').data.reason.kind, 'aborted', status + ' 应标 aborted')
+  }
+  for (const status of ['completed', 'merged']) {
+    const out = convertAutoclawJson(JSON.stringify(minimalSession([
+      entry(1, 'request', { text: 'q' }, { entryId: 'st:request' }),
+      entry(2, 'assistant', { text: 'a', content: [{ type: 'text', text: 'a' }], toolCalls: [] }, { entryId: 'st:assistant' }),
+    ], { status })))
+    assert.equal(out.events.find((x) => x.type === 'turn/end').data.reason.kind, 'completed', status + ' 正常收尾')
+  }
+})
+
+test('autoclawUserDataDirs：ZWORK_USER_DATA 非空绝对路径替换三通道默认根', () => {
+  const roots = defaultRoots({ home: 'C:/Users/u', env: { APPDATA: 'C:/Users/u/AppData/Roaming', ZWORK_USER_DATA: 'S:/custom/zwork-data' } })
+  assert.deepEqual(roots.autoclaw, ['S:/custom/zwork-data'])
+  // 空白 / 相对路径不认（避免拼出相对默认根）
+  assert.equal(autoclawUserDataDirs('C:/Users/u', { APPDATA: 'C:/AppData', ZWORK_USER_DATA: '   ' }, 'win32').length, 3)
+  assert.equal(autoclawUserDataDirs('C:/Users/u', { APPDATA: 'C:/AppData', ZWORK_USER_DATA: 'relative/dir' }, 'win32').length, 3)
+})
+
+test('autoclaw 降级计数全表：单文件落盘/预览/批量条目/schema/渲染同表透出五源新增计数', () => {
+  const { ctx } = makeCtx()
+  apply(ctx)
+  const def = chatDef(ctx, 'autoclaw')
+  const extra = {
+    olderUncachedSegments: 1, missingTurnStarts: 2, nonCompletedTurns: 3,
+    unknownParts: 4, unparsableParts: 5,
+  }
+  const res = attachConversionDetails({ ...extra, imagesDegraded: 2 }, { imagesDegraded: 3 })
+  for (const [k, v] of Object.entries(extra)) assert.equal(res[k], v, 'attachConversionDetails 丢 ' + k)
+  assert.equal(res.imagesDegraded, 5, 'imagesDegraded 宿主侧 + 转换侧相加，不被纯透传覆盖')
+  const item = batchItem('x', { ...res, status: 'imported', sessionId: 's', turns: 1, messages: 1, toolCalls: 0, skipped: 0 })
+  for (const [k, v] of Object.entries(extra)) assert.equal(item[k], v, 'batchItem 丢 ' + k)
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, {
+    mode: 'batch', total: 1, imported: 1, alreadyImported: 0, appended: 0, skipped: 0, failed: 0, results: [item],
+  }), [])
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, {
+    mode: 'single', preview: true, turns: 1, messages: 1, toolCalls: 0, skipped: 0, ...extra,
+  }), [])
+  const rendered = def.output.render({ format: 'autoclaw' }, item)
+  assert.ok(rendered[0].text.includes('更早历史分段未缓存 1'))
+  assert.ok(rendered[0].text.includes('缺轮次起始、补空轮承载 2'))
+  assert.ok(rendered[0].text.includes('未正常收尾轮次 3'))
+  assert.ok(rendered[0].text.includes('未知 part 4'))
+  assert.ok(rendered[0].text.includes('parts 解析失败的消息 5'))
+})
+
+test('import_chat autoclaw：ZWORK_USER_DATA 不填 path 时按默认根枚举并导入', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-ac-zwork-tool-'))
+  const acc = join(root, 'accounts', 'acc1', 'runtime')
+  mkdirSync(acc, { recursive: true })
+  makeAutoclawDb(acc, [syntheticSession()])
+  const prev = process.env.ZWORK_USER_DATA
+  process.env.ZWORK_USER_DATA = root
+  try {
+    const { ctx, persistence } = makeCtx({}, { real: true })
+    apply(ctx)
+    const def = chatDef(ctx, 'autoclaw')
+    const out = await def.execute({ path: '' })
+    assert.equal(out.imported, 1, 'path 留空时由 ZWORK_USER_DATA 定位并导入')
+    assert.ok(persistence.sessions.has('import-' + SID))
+  } finally {
+    if (prev === undefined) delete process.env.ZWORK_USER_DATA
+    else process.env.ZWORK_USER_DATA = prev
+  }
+})
+
+test('autoclaw 多账户保证：legacy/accounts 共存、坏库隔离、单/多坏库与预览导入枚举一致', async () => {
+  const sid = (i) => '11111111-2222-4333-8444-00000000000' + i
+  const run = (i) => 'bbbbbbbb-cccc-4ddd-8eee-00000000000' + i
+  const root = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-multi-'))
+  const legacy = join(root, 'runtime')
+  const accA = join(root, 'accounts', 'accA', 'runtime')
+  const accBad = join(root, 'accounts', 'accBad', 'runtime')
+  mkdirSync(legacy)
+  mkdirSync(accA, { recursive: true })
+  mkdirSync(accBad, { recursive: true })
+  makeAutoclawDb(legacy, [syntheticSession()])
+  makeAutoclawDb(accA, [secondSession(sid(2), run(2))])
+  writeFileSync(join(accBad, AUTOCLAW_DB_NAME), 'broken sqlite bytes')
+  const host = diskHost({ readSessions: (kind, p) => kind === 'autoclaw' ? readAutoclawDbSummaries(p) : null })
+
+  clearScanCache(); clearInflightScans()
+  const disc = await discoverSessions({ path: root, format: 'autoclaw', host, imports: {} })
+  assert.equal(disc.total, 2)
+  assert.deepEqual(disc.sessions.map((s) => s.sessionId).sort(), [SID, sid(2)].sort())
+  assert.equal(disc.warnings.length, 1, '坏账户隔离记一条 warning')
+
+  const { ctx, persistence } = makeCtx({}, { real: true })
+  apply(ctx)
+  const def = chatDef(ctx, 'autoclaw')
+  const prev = await def.execute({ path: root, preview: true })
+  assert.equal(prev.total, 2)
+  assert.equal(prev.results.filter((r) => r.status !== 'failed').length, 2, '预览枚举与发现一致')
+  assert.equal(prev.results.filter((r) => r.status === 'failed').length, 1, '预览同样隔离坏库')
+  assert.equal(persistence.sessions.size, 0, '预览零落盘')
+  const out = await def.execute({ path: root })
+  assert.equal(out.imported, 2)
+  assert.equal(out.failed, 1)
+  assert.equal(persistence.sessions.size, 2)
+  assert.equal(prev.results.filter((r) => r.status !== 'failed').length, out.imported, '预览与导入枚举逐项一致')
+
+  // 1 有效 + 1 无效账户（无 legacy）
+  const root2 = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-onebad-'))
+  const a1 = join(root2, 'accounts', 'a1', 'runtime'), a2 = join(root2, 'accounts', 'a2', 'runtime')
+  mkdirSync(a1, { recursive: true }); mkdirSync(a2, { recursive: true })
+  makeAutoclawDb(a1, [syntheticSession()])
+  writeFileSync(join(a2, AUTOCLAW_DB_NAME), 'bad')
+  clearScanCache(); clearInflightScans()
+  const disc2 = await discoverSessions({ path: root2, format: 'autoclaw', host, imports: {} })
+  assert.equal(disc2.total, 1)
+  assert.equal(disc2.warnings.length, 1)
+
+  // 两个坏账户：0 会话、2 警告、导入 2 条 failed（不静默空批）
+  const root3 = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-twobad-'))
+  const b1 = join(root3, 'accounts', 'b1', 'runtime'), b2 = join(root3, 'accounts', 'b2', 'runtime')
+  mkdirSync(b1, { recursive: true }); mkdirSync(b2, { recursive: true })
+  writeFileSync(join(b1, AUTOCLAW_DB_NAME), 'bad1'); writeFileSync(join(b2, AUTOCLAW_DB_NAME), 'bad2')
+  clearScanCache(); clearInflightScans()
+  const disc3 = await discoverSessions({ path: root3, format: 'autoclaw', host, imports: {} })
+  assert.equal(disc3.total, 0)
+  assert.equal(disc3.warnings.length, 2)
+  const out3 = await def.execute({ path: root3 })
+  assert.equal(out3.imported, 0)
+  assert.equal(out3.failed, 2)
+
+  // 单账户目录
+  const root4 = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-singleacc-'))
+  const c1 = join(root4, 'accounts', 'c1', 'runtime')
+  mkdirSync(c1, { recursive: true })
+  makeAutoclawDb(c1, [secondSession(sid(4), run(4))])
+  clearScanCache(); clearInflightScans()
+  const disc4 = await discoverSessions({ path: root4, format: 'autoclaw', host, imports: {} })
+  assert.equal(disc4.total, 1)
+  const out4 = await def.execute({ path: root4 })
+  assert.equal(out4.imported, 1)
+  assert.equal(out4.failed, 0)
 })

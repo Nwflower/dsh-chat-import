@@ -278,6 +278,16 @@ export interface ImportReport extends DecisionReport {
   /** AutoClaw neutral-session 物化投影折叠的记录条数与正文总字符数（reasoning / tool_call / answer 与 assistant 逐字重复，>0 才占键）。 */
   collapsedProjections?: number
   collapsedProjectionChars?: number
+  /** Today：源侧更早的历史分段未缓存在本地（messageSegments.hasMoreOlder）的段数（>0 才占键）。 */
+  olderUncachedSegments?: number
+  /** OfficeAce：缺 turn.started 前置、补空轮承载的内容片段数（>0 才占键）。 */
+  missingTurnStarts?: number
+  /** OfficeAce：未正常收尾（标 aborted）的轮次数（>0 才占键）。 */
+  nonCompletedTurns?: number
+  /** Qwen 二代（agents.db 的 UIMessage parts）：认不出的 part 数（>0 才占键）。 */
+  unknownParts?: number
+  /** Qwen 二代：parts 解析失败（非 JSON 数组）而被跳过的消息数（>0 才占键）。 */
+  unparsableParts?: number
   /** Copilot CLI / AutoClaw 等事件流的降级计数（>0 才占键）：认不出的事件类型、未落地的附件、无声明的调用、无调用的结果。 */
   unknownEvents?: number
   droppedAttachments?: number
@@ -364,7 +374,8 @@ export interface PreviewEntry extends Partial<Pick<ImportReport,
   | 'droppedMalformedArgs' | 'metaMessages' | 'toolUseResultsMerged' | 'backendToolCalls'
   | 'droppedInjected' | 'resetBoundaries' | 'unknownEvents' | 'droppedAttachments'
   | 'unannouncedToolCalls' | 'orphanResults' | 'collapsedSnapshots' | 'collapsedChars'
-  | 'collapsedProjections' | 'collapsedProjectionChars'>> {
+  | 'collapsedProjections' | 'collapsedProjectionChars' | 'olderUncachedSegments'
+  | 'missingTurnStarts' | 'nonCompletedTurns' | 'unknownParts' | 'unparsableParts'>> {
   title?: string
   cwd?: string
   cwdRemap?: CwdRemapReport
