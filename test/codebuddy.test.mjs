@@ -194,6 +194,36 @@ test('reasoning 事件前插到紧随其后的步；新开轮时清空不串轮'
   assert.equal(step2.content[0].text, '第二轮的思考')
 })
 
+test('reasoning 正文在 rawContent 时也能导入（CodeBuddy 真实形态）', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('问'),
+    {
+      id: 'r-raw', timestamp: TS, type: 'reasoning', content: [],
+      rawContent: [{ type: 'reasoning_text', text: 'raw 里的思考' }], sessionId: SID, cwd: CWD,
+    },
+    assistantRec('答'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const step = out.turns[0].steps[0]
+  assert.equal(step.content[0].type, 'reasoning')
+  assert.equal(step.content[0].text, 'raw 里的思考')
+})
+
+test('被跳过的注入 user 记录分隔前后两条 assistant 响应', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('开始'),
+    assistantRec('准备调用'),
+    userRec('任务通知', { providerData: { isMeta: true } }),
+    callRec('call_1', 'Bash'),
+    resultRec('call_1', 'ok'),
+    assistantRec('完成'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['text'])
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['tool-call'])
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+})
+
 test('多轮 reasoning → tool → result 各自成步，不合并进同一条助手消息', () => {
   const out = convertCodebuddyJsonl(cb([
     userRec('跑两步'),
