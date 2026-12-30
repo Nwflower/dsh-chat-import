@@ -21,20 +21,23 @@ const DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 
 // 在指定路径建一个最小千问二代库（chats/sub_chats/messages，秒级时间、全合成正文）。
+// 用 CREATE TABLE IF NOT EXISTS 仅在**同一夹具被重复 seed 同一路径**时避免撞车；
+// 本套用例仍然依赖 qwenDefaultDbPaths() 在 POSIX 上把 APPDATA 当可注入根，
+// 让 CN / intl 落到临时目录下两个不同文件，绝不把「两库并存」塌成单库。
 function seedDb(dbPath, chatId, title, question) {
   mkdirSync(join(dbPath, '..'), { recursive: true })
   const db = new DatabaseSync(dbPath)
   try {
-    db.exec('CREATE TABLE chats (id TEXT PRIMARY KEY, name TEXT, project_id TEXT, created_at INTEGER, updated_at INTEGER, archived_at INTEGER, worktree_path TEXT, additional_directories TEXT, output_directory TEXT, source TEXT, chat_type TEXT, ext TEXT, deleted_at INTEGER)')
-    db.exec('CREATE TABLE sub_chats (id TEXT PRIMARY KEY, name TEXT, chat_id TEXT, session_id TEXT, mode TEXT, messages TEXT, created_at INTEGER, updated_at INTEGER, model_level TEXT, ext TEXT, message_feedbacks TEXT)')
-    db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, message_id TEXT, chat_id TEXT, sub_chat_id TEXT, sequence INTEGER, role TEXT, parts TEXT, metadata TEXT, searchable_text TEXT, created_at INTEGER, updated_at INTEGER)')
-    db.prepare('INSERT INTO chats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    db.exec('CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT, project_id TEXT, created_at INTEGER, updated_at INTEGER, archived_at INTEGER, worktree_path TEXT, additional_directories TEXT, output_directory TEXT, source TEXT, chat_type TEXT, ext TEXT, deleted_at INTEGER)')
+    db.exec('CREATE TABLE IF NOT EXISTS sub_chats (id TEXT PRIMARY KEY, name TEXT, chat_id TEXT, session_id TEXT, mode TEXT, messages TEXT, created_at INTEGER, updated_at INTEGER, model_level TEXT, ext TEXT, message_feedbacks TEXT)')
+    db.exec('CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, message_id TEXT, chat_id TEXT, sub_chat_id TEXT, sequence INTEGER, role TEXT, parts TEXT, metadata TEXT, searchable_text TEXT, created_at INTEGER, updated_at INTEGER)')
+    db.prepare('INSERT OR REPLACE INTO chats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(chatId, title, null, 1000, 2000, null, null, null, null, null, 'task', null, null)
-    db.prepare('INSERT INTO sub_chats VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT OR REPLACE INTO sub_chats VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run('sub-' + chatId, 'sub', chatId, 'runtime-' + chatId, 'agent', '[]', 0, 0, null, '{}', '{}')
-    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT OR REPLACE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run('m1-' + chatId, 'mid1', chatId, 'sub-' + chatId, 0, 'user', JSON.stringify([{ type: 'text', text: question }]), '{}', '', 1000, 1000)
-    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT OR REPLACE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run('m2-' + chatId, 'mid2', chatId, 'sub-' + chatId, 1, 'assistant', JSON.stringify([{ type: 'text', text: 'answer' }]), JSON.stringify({ modelId: 'qwen-synth' }), '', 2000, 2000)
   } finally { db.close() }
 }

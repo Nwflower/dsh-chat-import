@@ -4,8 +4,8 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, truncateSync, openSync, closeSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, truncateSync, openSync, closeSync } from 'node:fs'
+import { tmpdir, homedir } from 'node:os'
 import { convertQwenChatJson, MAX_IMAGE_FILE_BYTES } from '../lib/convert/qwen.mjs'
 import { validateSessionEvents } from '../lib/convert/index.mjs'
 import {
@@ -191,6 +191,19 @@ test('qwenDefaultDbPaths：Windows / POSIX 双发行根并列', () => {
   assert.deepEqual(qwenDefaultDbPaths('/home/u', {}, 'linux'), [
     '/home/u/.config/QwenWorkCN/data/agents.db',
     '/home/u/.config/QwenWork/data/agents.db',
+  ])
+  // POSIX 上显式注入 APPDATA（测试/隔离根）时两发行库并列在同一可隔离根下，不落出临时目录
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata' }, 'linux'), [
+    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
+    '/tmp/isolated-appdata/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata', XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
+    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
+    '/tmp/isolated-appdata/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
+    '/tmp/xdg/QwenWorkCN/data/agents.db',
+    '/tmp/xdg/QwenWork/data/agents.db',
   ])
 })
 
@@ -702,4 +715,173 @@ test('B1 代际去重连锁：纯系统行 chat 的 session_id 不得进入 cove
     f.cleanup()
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// ── 两代并存矩阵 / 深度审计回归（全合成）──────────────────────────────────────
+
+// 矩阵夹具：一代 projects/<slug>/<uuid>.jsonl 与二代 agents.db 同根目录（分处 projects/ 与 data/）。
+// 只写结构/合成正文，不读用户真实库。
+function gen1DirWithDb(f, root, sids) {
+  const projects = join(root, '.qwenworkcn', 'projects')
+  mkdirSync(join(projects, 'slug'), { recursive: true })
+  mkdirSync(join(root, 'data'), { recursive: true })
+  for (const sid of sids) writeFileSync(join(projects, 'slug', sid + '.jsonl'), gen1Jsonl(sid, 'q-' + sid))
+  const dbPath = join(root, 'data', 'agents.db')
+  copyFileSync(f.path, dbPath)
+  return { projects, dbPath }
+}
+
+function qwenDiscoveryHost(projects, files, summaries) {
+  // 让 qwenRuntimeIds 的双默认库与夹具同址：与 import 侧一样按 APPDATA 注入，
+  // POSIX 上两库也落在临时根，绝不会读到用户真实库。
+  const prevAppData = process.env.APPDATA
+  process.env.APPDATA = join(projects, '..', 'appdata')
+  const [cnPath, intlPath] = qwenDefaultDbPaths(homedir(), process.env)
+  files.set(cnPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 })
+  files.set(intlPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 })
+  const host = memoryHost(withDirs(projects, files))
+  host.dbSessions = (kind) => (kind === 'qwen' ? summaries : null)
+  return { host, restoreEnv: () => {
+    if (prevAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = prevAppData
+  } }
+}
+
+test('矩阵 1：一代 jsonl + 二代 db 同根目录 → 未迁移一代与二代并存、已迁移 runtimeIds 不重复', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [
+      { id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-a', createdAt: 1 },
+      { id: 'sub-b', chatId: 'chat-a', sessionId: 'runtime-b', createdAt: 2 },
+    ],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: [{ type: 'text', text: '答' }] },
+    ],
+  })
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-matrix-'))
+  try {
+    const { projects, dbPath } = gen1DirWithDb(f, root, ['runtime-a', 'runtime-b', 'only-gen1'])
+    const files = new Map([
+      [dbPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 }],
+      // data/ 是 dbPath 所在目录，与 projects/ 的祖先不同，需各自补目录节点
+      [join(root, 'data'), { type: 'dir' }],
+      [join(projects, 'slug', 'runtime-a.jsonl'), { type: 'file', text: gen1Jsonl('runtime-a', 'q-runtime-a'), mtimeMs: 1786000002000 }],
+      [join(projects, 'slug', 'runtime-b.jsonl'), { type: 'file', text: gen1Jsonl('runtime-b', 'q-runtime-b'), mtimeMs: 1786000002000 }],
+      [join(projects, 'slug', 'only-gen1.jsonl'), { type: 'file', text: gen1Jsonl('only-gen1', 'q-only-gen1'), mtimeMs: 1786000002000 }],
+    ])
+    const { host, restoreEnv } = qwenDiscoveryHost(projects, files, readQwenDbSummaries(dbPath))
+    try {
+      // 显式扫二代数据目录：得到 chat-a
+      const g2 = await discoverSessions({ path: join(root, 'data'), format: 'qwen', host, imports: {}, cache: new Map() })
+      assert.deepEqual(g2.sessions.map((s) => s.sessionId), ['chat-a'])
+      assert.equal(g2.sessions[0].sourcePath, dbPath)
+      // 显式扫一代 projects 根：runtimeIds 两个都覆盖，只留 only-gen1
+      const g1 = await discoverSessions({ path: projects, format: 'qwen', host, imports: {}, cache: new Map() })
+      assert.deepEqual(g1.sessions.map((s) => s.sessionId), ['only-gen1'], JSON.stringify(g1.sessions))
+    } finally { restoreEnv() }
+    // 面板 multiSession 按路径区分两代
+    assert.equal(isMultiSessionFormat('qwen', dbPath), true)
+    assert.equal(isMultiSessionFormat('qwen', join(projects, 'slug', 'only-gen1.jsonl')), false)
+  } finally {
+    f.cleanup(); rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('矩阵 2：同会话两代都有（runtimeIds 覆盖）→ 一代转写被过滤，不重复列出', async () => {
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [{ id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-a' }],
+    msgs: [
+      { id: 'm1', chatId: 'chat-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: '问' }] },
+      { id: 'm2', chatId: 'chat-a', sequence: 1, role: 'assistant', createdAt: 2000, parts: [{ type: 'text', text: '答' }] },
+    ],
+  })
+  const root = mkdtempSync(join(tmpdir(), 'dsh-qwen-matrix2-'))
+  try {
+    const { projects, dbPath } = gen1DirWithDb(f, root, ['runtime-a'])
+    const files = new Map([
+      [dbPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 }],
+      [join(projects, 'slug', 'runtime-a.jsonl'), { type: 'file', text: gen1Jsonl('runtime-a', 'q-runtime-a'), mtimeMs: 1786000002000 }],
+    ])
+    const { host, restoreEnv } = qwenDiscoveryHost(projects, files, readQwenDbSummaries(dbPath))
+    try {
+      const out = await discoverSessions({ path: projects, format: 'qwen', host, imports: {}, cache: new Map() })
+      assert.equal(out.total, 0, '已迁移进二代的一代转写必须被过滤掉')
+    } finally { restoreEnv() }
+  } finally {
+    f.cleanup(); rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('矩阵 3：只有二代 db（无一代目录）→ 真实编排导入逐会话落盘、预览 0 副作用、重导幂等', async () => {
+  const f = makeAgentsDb()
+  try {
+    const { ctx, persistence } = makeCtx({})
+    apply(ctx)
+    const def = chatDef(ctx, 'qwen')
+    const pv = await def.execute({ path: f.path, preview: true })
+    assert.equal(pv.results.length, 1)
+    assert.equal(pv.results[0].turns, 1)
+    assert.equal(persistence.sessions.size, 0)
+    const out = await def.execute({ path: f.path })
+    assert.equal(out.results.filter((r) => r.status === 'imported').length, 1, JSON.stringify(out))
+    assert.equal(persistence.sessions.size, 1)
+    const again = await def.execute({ path: f.path })
+    assert.equal(again.alreadyImported, 1, '重导幂等')
+    assert.equal(persistence.sessions.size, 1)
+  } finally { f.cleanup() }
+})
+
+test('深度审计：sequence 两种归属假设在合成样本上均不交错（per-chat 与 per-sub_chat）', () => {
+  // 假设 A（per-sub_chat，各自从 0 起）：#7 已覆盖；此处覆盖 B（per-chat 全局递增，
+  // 但两个 sub_chat 的消息交错写入）——两种假设下都应组按 (created_at,id)、组内按 (sequence,created_at)。
+  const f = makeAgentsDb({
+    chats: [{ id: 'chat-a', name: '甲', createdAt: 1000, updatedAt: 2000 }],
+    subs: [
+      { id: 'sub-a', chatId: 'chat-a', sessionId: 'runtime-a', createdAt: 1 },
+      { id: 'sub-b', chatId: 'chat-a', sessionId: 'runtime-b', createdAt: 2 },
+    ],
+    msgs: [
+      { id: 'a1', chatId: 'chat-a', subChatId: 'sub-a', sequence: 0, role: 'user', createdAt: 1000, parts: [{ type: 'text', text: 'A0' }] },
+      { id: 'b1', chatId: 'chat-a', subChatId: 'sub-b', sequence: 1, role: 'user', createdAt: 1001, parts: [{ type: 'text', text: 'B1' }] },
+      { id: 'a2', chatId: 'chat-a', subChatId: 'sub-a', sequence: 2, role: 'assistant', createdAt: 1002, parts: [{ type: 'text', text: 'A2' }] },
+      { id: 'b2', chatId: 'chat-a', subChatId: 'sub-b', sequence: 3, role: 'assistant', createdAt: 1003, parts: [{ type: 'text', text: 'B3' }] },
+    ],
+  })
+  try {
+    const runtimeIds = readQwenDbSummaries(f.path)[0].runtimeIds
+    const msgs = readQwenDb(f.path)[0].messages
+    assert.deepEqual(runtimeIds, ['runtime-a', 'runtime-b'])
+    assert.deepEqual(msgs.map((m) => m.id), ['a1', 'a2', 'b1', 'b2'])
+    const subOf = new Map([['a1', 'runtime-a'], ['a2', 'runtime-a'], ['b1', 'runtime-b'], ['b2', 'runtime-b']])
+    assert.equal(subOf.get(msgs[0].id), runtimeIds[0], '消息分组顺序与 runtimeIds 排序同源')
+  } finally { f.cleanup() }
+})
+
+test('深度审计：qwenImageResolver 先 stat 拒超限、真 PNG 按字节读全', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-qwen-fd-'))
+  try {
+    const big = join(dir, 'grow.png')
+    const fd0 = openSync(big, 'w'); truncateSync(big, MAX_IMAGE_FILE_BYTES + 1); closeSync(fd0)
+    assert.equal(qwenImageResolver(dir)(big), null, '超限文件 stat 阶段就拒，不分配缓冲')
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+    const ok = join(dir, 'ok.png'); writeFileSync(ok, png)
+    assert.deepEqual(qwenImageResolver(dir)(ok), png)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('深度审计：output-error 优先取 output/result，仅缺失时取 errorText，isError 保持', () => {
+  const run = (part) => convertQwenChatJson(chatJson({ messages: [
+    { id: 'u1', role: 'user', createdAt: 100, parts: [{ type: 'text', text: '问' }] },
+    { id: 'a1', role: 'assistant', createdAt: 110, parts: [part] },
+  ] }))
+  const resultOf = (out) => out.events.find((e) => e.type === 'tool/result').data.message.content[0]
+  const both = run({ type: 'tool-Bash', toolCallId: 'c1', toolName: 'Bash', state: 'output-error', input: {}, output: { isError: true, error: 'output-wins' }, errorText: 'fallback' })
+  assert.equal(resultOf(both).content[0].text, JSON.stringify({ isError: true, error: 'output-wins' }))
+  assert.equal(resultOf(both).isError, true)
+  const resultField = run({ type: 'tool-Bash', toolCallId: 'c1', toolName: 'Bash', state: 'output-error', input: {}, result: 'result-wins', errorText: 'fallback' })
+  assert.equal(resultOf(resultField).content[0].text, 'result-wins')
+  const fallback = run({ type: 'tool-Bash', toolCallId: 'c1', toolName: 'Bash', state: 'output-error', input: {}, errorText: 'only-errorText' })
+  assert.equal(resultOf(fallback).content[0].text, 'only-errorText')
+  assert.equal(resultOf(fallback).isError, true)
 })
