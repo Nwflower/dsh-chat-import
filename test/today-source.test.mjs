@@ -129,15 +129,16 @@ function diskHost() {
 // ── 路径规则 ────────────────────────────────────────────────────────────────────
 
 test('todayUserDataDirs：Windows 用 %APPDATA%\\Today CN（Launcher 自更新不动 userData）', () => {
-  const dirs = todayUserDataDirs('C:/Users/tester', { APPDATA: 'C:/Users/tester/AppData/Roaming' }, 'win32')
+  const roaming = 'C:/Users/tester/AppData/Roaming'
+  const dirs = todayUserDataDirs('C:/Users/tester', { APPDATA: roaming }, 'win32')
   assert.deepEqual(dirs, [
-    join('C:/Users/tester/AppData/Roaming', TODAY_APP_NAME),
-    join('C:/Users/tester/AppData/Roaming', 'Today'),
+    joinForPlatform('win32', roaming, TODAY_APP_NAME),
+    joinForPlatform('win32', roaming, 'Today'),
   ])
 })
 
 test('todayUserDataDirs：APPDATA 缺席时回退 home 下 AppData\\Roaming；非 Windows 走 Electron 默认位', () => {
-  assert.deepEqual(todayUserDataDirs('C:/Users/tester', {}, 'win32')[0], join('C:/Users/tester', 'AppData', 'Roaming', TODAY_APP_NAME))
+  assert.deepEqual(todayUserDataDirs('C:/Users/tester', {}, 'win32')[0], joinForPlatform('win32', 'C:/Users/tester', 'AppData', 'Roaming', TODAY_APP_NAME))
   assert.equal(todayUserDataDirs('/Users/t', {}, 'darwin')[0], joinForPlatform('darwin', '/Users/t', 'Library', 'Application Support', TODAY_APP_NAME))
   assert.equal(todayUserDataDirs('/home/t', {}, 'linux')[0], joinForPlatform('linux', '/home/t', '.config', TODAY_APP_NAME))
   assert.equal(todayUserDataDirs('/home/t', { XDG_CONFIG_HOME: '/xdg' }, 'linux')[0], joinForPlatform('linux', '/xdg', TODAY_APP_NAME))
