@@ -12,6 +12,7 @@ import { makeCtx, chatDef } from './_support/fake-host.mjs'
 import { assertEnvelopeHygiene } from './_support/envelope.mjs'
 import { clearScanCache } from '../lib/discovery.mjs'
 import { assertToolPairing } from './_support/session-invariants.mjs'
+import { assertNativeCompaction, derivedSurfaceMessages } from './_support/compaction.mjs'
 import { freshDshHome } from './_support/tmp-db.mjs'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -95,14 +96,14 @@ test('content 为块数组时同样识别（input_text / output_text）', () => 
   assert.equal(out.turns[0].steps[0].content[0].text, '数组形态回答')
 })
 
-test('框架注入的 user 条目不开轮（isMeta / skipRun / 内部续跑 / compact agent）', () => {
+test('框架注入的 user 条目不开轮（providerData 内 isMeta / skipRun / compact agent / isAdditionalData）', () => {
   const out = convertCodebuddyJsonl(cb([
-    userRec('<system-reminder>上下文</system-reminder>', { isMeta: true }),
-    userRec('占位不触发运行', { skipRun: true }),
-    userRec('内部续跑', { startsNewUserRequest: false }),
-    userRec('compact 内部消息', { agent: 'COMPACT' }),
-    userRec('附带数据', { isAdditionalData: true }),
-    userRec('真实提问'),
+    userRec('<system-reminder>上下文</system-reminder>', { providerData: { isMeta: true } }),
+    userRec('占位不触发运行', { providerData: { skipRun: true } }),
+    userRec('compact 内部消息', { providerData: { agent: 'COMPACT' } }),
+    userRec('附带数据', { providerData: { isAdditionalData: true } }),
+    userRec('顶层 meta 也认', { isMeta: true }),
+    userRec('真实提问', { providerData: { startsNewUserRequest: false, agent: 'cli' } }),
     assistantRec('回答'),
   ]), { sourcePath: '/p/' + SID + '.jsonl' })
   // 五条注入都不开轮，只有真实提问那一轮
@@ -110,6 +111,67 @@ test('框架注入的 user 条目不开轮（isMeta / skipRun / 内部续跑 / c
   assert.equal(out.turns[0].prompt, '真实提问')
   // 注入内容也不该被当成标题兜底
   assert.equal(out.title, '真实提问')
+})
+
+test('providerData.startsNewUserRequest:false 的真实追问保留（不是注入判据）', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('第一问', { providerData: { startsNewUserRequest: false, agent: 'cli' } }),
+    assistantRec('第一答'),
+    userRec('第二问', { providerData: { startsNewUserRequest: false, agent: 'cli' } }),
+    assistantRec('第二答'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  assert.deepEqual(out.turns.map((t) => t.prompt), ['第一问', '第二问'])
+})
+
+test('压缩摘要 → 原生检查点，续跑提示不开轮，压缩前历史被遮蔽', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('压缩前的问题', { id: 'u1', parentId: null }),
+    assistantRec('压缩前的回答', { id: 'a1', parentId: 'u1' }),
+    userRec('<cb_summary>总结要点</cb_summary>', {
+      id: 'cmp1', parentId: null,
+      providerData: { isCompactInternal: true, isCompacted: true, isSummary: false, skipRun: false },
+    }),
+    userRec('Please continue with the conversation based on the summarized context above. Maintain the same level of detail and helpfulness as before the summarization.', {
+      id: 'cont1', parentId: null,
+      providerData: { isCompactInternal: true, isCompacted: false, isSummary: false, skipRun: false },
+    }),
+    assistantRec('压缩后续跑', { id: 'a2', parentId: 'cont1' }),
+    userRec('压缩后的问题', { id: 'u2', parentId: 'a2' }),
+    assistantRec('压缩后的回答', { id: 'a3', parentId: 'u2' }),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  assert.equal(assertNativeCompaction(out.events), 1)
+  assert.deepEqual(out.turns.map((t) => t.prompt), ['压缩前的问题', '', '压缩后的问题'])
+  const derived = derivedSurfaceMessages(out.events)
+  assert.ok(!derived.some((d) => d.includes('压缩前的回答')))
+  assert.ok(derived.some((d) => d.includes('压缩后续跑')))
+  assert.ok(derived.some((d) => d.includes('压缩后的回答')))
+})
+
+test('活动分支：resend-fork 只导入活动分支，被放弃的旧分支不导入', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('第一问', { id: 'u1', parentId: null }),
+    assistantRec('第一答', { id: 'a1', parentId: 'u1' }),
+    userRec('被放弃的追问', { id: 'u2', parentId: 'a1' }),
+    assistantRec('被放弃的回答', { id: 'a2', parentId: 'u2' }),
+    userRec('改后的追问', { id: 'u3', parentId: 'a1' }),
+    assistantRec('新的回答', { id: 'a3', parentId: 'u3' }),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  assert.deepEqual(out.turns.map((t) => t.prompt), ['第一问', '改后的追问'])
+  const text = JSON.stringify(out.events)
+  assert.ok(!text.includes('被放弃的追问'))
+  assert.ok(!text.includes('被放弃的回答'))
+  assert.ok(text.includes('新的回答'))
+})
+
+test('草稿 / 被丢弃的 function_call 不落盘', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('跑命令'),
+    callRec('call_abort', 'Bash', '{}', { providerData: { isPartialAborted: true } }),
+    resultRec('call_abort', 'partial'),
+    callRec('call_discard', 'Bash', '{}', { providerData: { discard: true } }),
+    assistantRec('完成'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  assert.equal(out.turns[0].steps.flatMap((s) => s.toolCalls).length, 0)
 })
 
 test('reasoning 事件前插到紧随其后的步；新开轮时清空不串轮', () => {
@@ -130,6 +192,81 @@ test('reasoning 事件前插到紧随其后的步；新开轮时清空不串轮'
   const step2 = out.turns[1].steps[0]
   assert.equal(step2.content[0].type, 'reasoning')
   assert.equal(step2.content[0].text, '第二轮的思考')
+})
+
+test('reasoning 正文在 rawContent 时也能导入（CodeBuddy 真实形态）', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('问'),
+    {
+      id: 'r-raw', timestamp: TS, type: 'reasoning', content: [],
+      rawContent: [{ type: 'reasoning_text', text: 'raw 里的思考' }], sessionId: SID, cwd: CWD,
+    },
+    assistantRec('答'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const step = out.turns[0].steps[0]
+  assert.equal(step.content[0].type, 'reasoning')
+  assert.equal(step.content[0].text, 'raw 里的思考')
+})
+
+test('被跳过的注入 user 记录分隔前后两条 assistant 响应', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('开始'),
+    assistantRec('准备调用'),
+    userRec('任务通知', { providerData: { isMeta: true } }),
+    callRec('call_1', 'Bash'),
+    resultRec('call_1', 'ok'),
+    assistantRec('完成'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['text'])
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['tool-call'])
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+})
+
+test('多轮 reasoning → tool → result 各自成步，不合并进同一条助手消息', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('跑两步'),
+    reasoningRec('先做第一步'),
+    callRec('call_1', 'Bash'),
+    resultRec('call_1', '结果一'),
+    reasoningRec('再做第二步'),
+    callRec('call_2', 'Bash'),
+    resultRec('call_2', '结果二'),
+    assistantRec('都完成了'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[0].content[0].text, '先做第一步')
+  assert.equal(steps[0].toolCalls.length, 1)
+  assert.equal(steps[0].toolResults[0].content[0].text, '结果一')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[1].content[0].text, '再做第二步')
+  assert.equal(steps[1].toolCalls.length, 1)
+  assert.equal(steps[1].toolResults[0].content[0].text, '结果二')
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+})
+
+test('同一轮并行声明的多个调用共享一步，下一轮 reasoning 再开新步', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('并行'),
+    reasoningRec('同时读两个文件'),
+    callRec('call_p1', 'Read'),
+    callRec('call_p2', 'Read'),
+    resultRec('call_p1', 'A'),
+    resultRec('call_p2', 'B'),
+    reasoningRec('再跑一个'),
+    callRec('call_p3', 'Bash'),
+    resultRec('call_p3', 'C'),
+    assistantRec('完成'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.equal(steps[0].toolCalls.length, 2)
+  assert.equal(steps[1].toolCalls.length, 1)
+  assert.equal(steps[1].content[0].text, '再跑一个')
+  assert.equal(steps[2].content[0].type, 'text')
 })
 
 test('无后续步的 reasoning 被丢弃，不串到下一轮', () => {
