@@ -336,6 +336,24 @@ const MAC_HOME = '/Users/u'
 const MAC_ROOT = '/Users/u/Library/Application Support/JoyClaw/state/agents'
 const LINUX_HOME = '/home/u'
 
+// 6b52355 新增的 macOS 默认根含空格目录「Application Support」：扫描器既要认出该根下的
+// JoyClaw 转录，也不得与 openclaw 互相误吞；标题取 sessions.json，与导入侧同口径。
+test('发现层：macOS 含空格默认根（~/Library/Application Support/JoyClaw/state/agents）可正常扫描', async () => {
+  const macDir = joinForPlatform('darwin', MAC_HOME, 'Library', 'Application Support', 'JoyClaw', 'state', 'agents')
+  const sessDir = joinForPlatform('darwin', macDir, 'main', 'sessions')
+  const host = memoryHost(withDirs(macDir, new Map([
+    [joinForPlatform('darwin', sessDir, SID + '.jsonl'), { type: 'file', text: SIMPLE }],
+    [joinForPlatform('darwin', sessDir, 'sessions.json'), { type: 'file', text: j({ [SID]: { sessionId: SID, displayName: 'macOS 权威标题' } }) }],
+  ])))
+  const found = await discoverSessions({ path: macDir, format: 'joyclaw', host })
+  assert.equal(found.sessions.length, 1, '空格目录里的 JoyClaw 转录被正常发现')
+  assert.equal(found.sessions[0].title, 'macOS 权威标题')
+  assert.equal(found.sessions[0].sessionId, SID)
+  // 同一路径 OpenClaw 扫描器按路径签名自拒（含空格路径也做大小写/分隔符归一）
+  const ocFound = await discoverSessions({ path: macDir, format: 'openclaw', host })
+  assert.equal(ocFound.sessions.length, 0)
+})
+
 test('发现层：JoyClaw 官方 macOS 版（~/Library/Application Support/JoyClaw/state/agents）也在默认根内', () => {
   // 证据：JoyClaw 0.2.1 安装包自带 darwin-locale-sync / 卸载 .command（~/Library/Application Support/
   // JoyClaw/state）与 auto-updater 的 darwin 分支 —— macOS 是第一方发布平台。
