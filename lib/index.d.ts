@@ -282,8 +282,12 @@ export interface ImportReport extends DecisionReport {
   olderUncachedSegments?: number
   /** OfficeAce：缺 turn.started 前置、补空轮承载的内容片段数（>0 才占键）。 */
   missingTurnStarts?: number
-  /** OfficeAce：未正常收尾（标 aborted）的轮次数（>0 才占键）。 */
+  /** OfficeAce：未正常收尾（turn.finished.status ≠ completed，标 aborted）的轮次数（>0 才占键）。 */
   nonCompletedTurns?: number
+  /** OfficeAce：无 turn.finished 就遇到下一轮头或文件末尾、隐式截断（标 aborted）的轮次数（>0 才占键）。 */
+  truncatedTurns?: number
+  /** OfficeAce：声明了 tool_call 但始终没收到 tool_result 的条数（宿主补空结果，>0 才占键）。 */
+  missingToolOutputs?: number
   /** Qwen 二代（agents.db 的 UIMessage parts）：认不出的 part 数（>0 才占键）。 */
   unknownParts?: number
   /** Qwen 二代：parts 解析失败（非 JSON 数组）而被跳过的消息数（>0 才占键）。 */
@@ -375,7 +379,8 @@ export interface PreviewEntry extends Partial<Pick<ImportReport,
   | 'droppedInjected' | 'resetBoundaries' | 'unknownEvents' | 'droppedAttachments'
   | 'unannouncedToolCalls' | 'orphanResults' | 'collapsedSnapshots' | 'collapsedChars'
   | 'collapsedProjections' | 'collapsedProjectionChars' | 'olderUncachedSegments'
-  | 'missingTurnStarts' | 'nonCompletedTurns' | 'unknownParts' | 'unparsableParts'>> {
+  | 'missingTurnStarts' | 'nonCompletedTurns' | 'truncatedTurns' | 'missingToolOutputs'
+  | 'unknownParts' | 'unparsableParts'>> {
   title?: string
   cwd?: string
   cwdRemap?: CwdRemapReport

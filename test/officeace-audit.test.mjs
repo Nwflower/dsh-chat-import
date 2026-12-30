@@ -465,3 +465,197 @@ beforeEach(() => {
   process.env.DSH_HOME = freshDshHome('dsh-home-audit-')
   clearScanCache()
 })
+
+// ── F：EOF 截断轮次（无 turn.finished）——复审 2026-12-30 ─────────────────────
+//
+// 流结束时最后一个轮次（或中段丢写 turn.finished 的轮次）没有结束事件：不能默认标
+// completed。必须 turn/end=aborted，且计入独立诊断计数 truncatedTurns（隐式截断），
+// 与 status=canceled/failed 的显式未完成（nonCompletedTurns）区分开。
+
+test('F: EOF 截断的轮次（无 turn.finished）标 aborted 并计 truncatedTurns', () => {
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: 'EOF 截断' }),
+    textDelta(2, '半截回答'),
+  ]), { officeaceId: THREAD })
+  const ends = out.events.filter((e) => e.type === 'turn/end').map((e) => e.data.reason.kind)
+  assert.deepEqual(ends, ['aborted'], '失效形态：无结束事件默认 completed')
+  assert.equal(out.truncatedTurns, 1, '隐式截断计数（区别于显式 status 未完成）')
+  assert.equal(out.nonCompletedTurns, 0, '截断不进 nonCompletedTurns（两类未完成要能分开）')
+  // 有 done 但缺 turn.finished 同样算截断（done 只闭合调用，不闭合轮次）
+  const withDone = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '有done无finish' }),
+    textDelta(2, '回答'),
+    done(3),
+  ]), { officeaceId: THREAD })
+  assert.equal(withDone.turns[0].aborted, true)
+  assert.equal(withDone.truncatedTurns, 1)
+})
+
+test('F: 中段丢写 turn.finished 的轮次同样标 aborted；显式未完成与截断分开计数', () => {
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '第一问' }),
+    textDelta(2, '答一'),
+    ev(3, 'turn.started', { content: '第二问' }),  // 第一轮的 turn.finished 丢写
+    textDelta(4, '答二'),
+    ev(5, 'turn.finished', { status: 'failed' }),
+  ]), { officeaceId: THREAD })
+  assert.deepEqual(out.turns.map((t) => !!t.aborted), [true, true])
+  const ends = out.events.filter((e) => e.type === 'turn/end').map((e) => e.data.reason.kind)
+  assert.deepEqual(ends, ['aborted', 'aborted'], '失效形态：两轮都是 completed')
+  assert.equal(out.truncatedTurns, 1, '第一轮 = 隐式截断')
+  assert.equal(out.nonCompletedTurns, 1, '第二轮 = 显式 status 未完成')
+  // 正常 completed 的轮不占任何计数
+  const ok = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '正常' }), textDelta(2, '答'), done(3),
+    ev(4, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(ok.truncatedTurns, 0)
+  assert.equal(ok.nonCompletedTurns, 0)
+  assert.equal(ok.events.find((e) => e.type === 'turn/end').data.reason.kind, 'completed')
+})
+
+test('F: import_chat 集成——truncatedTurns 抵达单文件/批量/预览三条路径并渲染点名', async () => {
+  const root = join(process.env.DSH_HOME, 'oa-eof')
+  const dir = join(root, 'conversation-events', DIRHASH)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, epoch: 0, headV: 1 }), 'utf-8')
+  writeFileSync(join(dir, '1-2.json'), events([
+    ev(1, 'turn.started', { content: '写到一半断电' }),
+    textDelta(2, '半截正文'),
+  ]), 'utf-8')
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+
+  const single = await tool.execute({ path: dir })
+  assert.equal(single.status, 'imported')
+  assert.equal(single.truncatedTurns, 1, '失效形态：字段没接进公开结果')
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, single), [])
+  const stored = persistence.sessions.get(single.sessionId)
+  assert.deepEqual(stored.events.filter((e) => e.type === 'turn/end').map((e) => e.data.reason.kind), ['aborted'])
+  const rendered = tool.output.render({ path: dir }, single).map((b) => b.text).join('\n')
+  assert.match(rendered, /截断未收尾轮次 1 轮/)
+
+  const preview = await tool.execute({ path: dir, preview: true, force: true })
+  assert.equal(preview.truncatedTurns, 1, '预览路径同口径（失败要大声在导入之前）')
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, preview), [])
+
+  const batch = await tool.execute({ path: root, force: true })
+  assert.equal(batch.mode, 'batch')
+  const item = batch.results.find((r) => r.path === dir)
+  assert.ok(item.truncatedTurns >= 1, '批量条目要带过该计数：' + JSON.stringify(item))
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, batch), [])
+})
+
+// ── G：done 边界 = invocation 边界（模型/用量按步归属，不被后续 done 覆盖）──────
+
+test('G: 不同调用的模型各自归属；未声明模型的轮次回退首个事件模型而非最后一个', () => {
+  const doneEv = (seq, model, inv, usage) => ev(seq, 'agent.message', {
+    type: 'done', invocationId: inv, isFinal: true, metadata: { model, usage },
+  })
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '第一问' }),
+    textDelta(2, '答一', { invocationId: 'inv-1' }),
+    doneEv(3, 'model-A', 'inv-1', { inputTokens: 10, outputTokens: 1 }),
+    ev(4, 'turn.finished', { status: 'completed' }),
+    ev(5, 'turn.started', { content: '第二问' }),
+    textDelta(6, '答二', { invocationId: 'inv-2' }),
+    doneEv(7, 'model-B', 'inv-2', { inputTokens: 20, outputTokens: 2 }),
+    ev(8, 'turn.finished', { status: 'completed' }),
+    // 第三问没有任何模型声明：回退会话级 = 首个声明（model-A），不是最后声明（model-B）
+    ev(9, 'turn.started', { content: '第三问' }),
+    textDelta(10, '答三', { invocationId: 'inv-3' }),
+    ev(11, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  const assistants = out.events.filter((e) => e.type === 'assistant/message')
+  assert.deepEqual(assistants.map((e) => e.data.message.source.model), ['model-A', 'model-B', 'model-A'],
+    '失效形态：后写的 done.model 覆盖全局，三条 assistant 全记 model-B')
+  assert.deepEqual(assistants.map((e) => e.data.usage), [
+    { inputTokens: 10, outputTokens: 1 }, { inputTokens: 20, outputTokens: 2 }, undefined,
+  ], '失效形态：usage 被后续 done 静默覆盖')
+  assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
+})
+
+test('G: done 闭合当前 step——同轮两次调用的正文各成 assistant 消息（对齐 SQLite 一条调用一条消息）', () => {
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '同轮两次调用' }),
+    textDelta(2, 'first', { invocationId: 'inv-1' }),
+    ev(3, 'agent.message', { type: 'done', invocationId: 'inv-1', metadata: { model: 'm1', usage: { inputTokens: 1, outputTokens: 1 } } }),
+    textDelta(4, 'second', { invocationId: 'inv-2' }),
+    ev(5, 'agent.message', { type: 'done', invocationId: 'inv-2', metadata: { model: 'm2', usage: { inputTokens: 2, outputTokens: 2 } } }),
+    ev(6, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(out.turns[0].steps.length, 2, 'done 之后下一条内容另起一步')
+  assert.deepEqual(out.turns[0].steps.map((s) => s.model), ['m1', 'm2'])
+  const assistants = out.events.filter((e) => e.type === 'assistant/message')
+  assert.deepEqual(assistants.map((e) => e.data.message.source.model), ['m1', 'm2'])
+  assert.deepEqual(assistants.map((e) => e.data.usage), [
+    { inputTokens: 1, outputTokens: 1 }, { inputTokens: 2, outputTokens: 2 },
+  ], '失效形态：第二个 done 的 usage 覆盖第一个（或挂错步）')
+  assert.deepEqual(validateSessionEvents(out.events), { ok: true, problems: [] })
+  // 收尾 done 不额外开步（done 是步尾，不是步首）
+  const tail = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '收尾 done' }),
+    textDelta(2, '正文'),
+    done(3),
+    ev(4, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(tail.turns[0].steps.length, 1)
+  assert.equal(tail.turns[0].steps[0].usage.inputTokens, 1000)
+  assert.equal(tail.turns[0].steps[0].model, 'deepseek-test')
+  // isFinal:false 是中途用量结算：同一次调用不拆步，后续同 invocation 增量仍留在同一步
+  const mid = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '中途结算' }),
+    textDelta(2, 'Hel', { invocationId: 'inv-1' }),
+    ev(3, 'agent.message', { type: 'done', invocationId: 'inv-1', isFinal: false,
+      metadata: { model: 'mid-model', usage: { inputTokens: 7, outputTokens: 3 } } }),
+    textDelta(4, 'lo', { invocationId: 'inv-1' }),
+    ev(5, 'agent.message', { type: 'done', invocationId: 'inv-1', isFinal: true,
+      metadata: { model: 'mid-model', usage: { inputTokens: 9, outputTokens: 5 } } }),
+    ev(6, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(mid.turns[0].steps.length, 1, '中途 done 不拆步')
+  assert.equal(mid.turns[0].steps[0].content[0].text, 'Hello')
+  assert.deepEqual(mid.turns[0].steps[0].usage, { inputTokens: 9, outputTokens: 5 })
+})
+
+// ── H：缺结果的调用（EOF 未收到 tool_result）不再静默补空 ─────────────────────
+
+test('H: 未收到 tool_result 的调用计 missingToolOutputs 并抵达公开结果', () => {
+  const out = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '工具未回' }),
+    textDelta(2, '我要调用'),
+    toolUse(3, 'call_open', 'bash', { command: 'ls' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(out.missingToolOutputs, 1, '失效形态：补的空结果无任何计数，导入结果看不出臆造')
+  // 正常配对不计
+  const paired = convertOfficeaceJson(events([
+    ev(1, 'turn.started', { content: '正常配对' }),
+    toolUse(2, 'call_1', 'bash', { command: 'ls' }),
+    toolResult(3, 'call_1', 'bash', 'ok'),
+    done(4),
+    ev(5, 'turn.finished', { status: 'completed' }),
+  ]), { officeaceId: THREAD })
+  assert.equal(paired.missingToolOutputs, 0)
+  assert.equal(paired.turns[0].steps[0].toolResults.length, 1)
+})
+
+test('H: import_chat 集成——missingToolOutputs 进单文件结果与渲染', async () => {
+  const { dir } = writeOaThread([
+    ev(1, 'turn.started', { content: '工具没回就断' }),
+    toolUse(2, 'call_open', 'bash', { command: 'ls' }),
+  ])
+  const { ctx, persistence } = makeCtx(null, { real: true })
+  apply(ctx)
+  const tool = chatDef(ctx, 'officeace')
+  const single = await tool.execute({ path: dir })
+  assert.equal(single.status, 'imported')
+  assert.equal(single.missingToolOutputs, 1)
+  assert.deepEqual(validateJsonSchemaValue(tool.output.schema, single), [])
+  const rendered = tool.output.render({ path: dir }, single).map((b) => b.text).join('\n')
+  assert.match(rendered, /源未保存工具结果 1 条/)
+  // 空结果仍在日志里（宿主配对不变量），但只此一条且带空 content
+  const toolResults = persistence.sessions.get(single.sessionId).events.filter((e) => e.type === 'tool/result')
+  assert.equal(toolResults.length, 1)
+  assert.deepEqual(toolResults[0].data.message.content[0].content, [])
+})
