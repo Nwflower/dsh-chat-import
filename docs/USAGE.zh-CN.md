@@ -337,3 +337,5 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 - **将本插件工具显式注入对话上下文（默认开）** —— 关闭后不再向对话内的 Agent 注入本插件的 12 个工具（约省 2.8k 上下文）。导入、导出、发现、撤回这些操作仍可通过 GUI 的「导入会话」面板与斜杠命令完成。
 
 **工具常驻成本**：`import_chat` 的 schema 只带一次调用需要的东西——format 枚举、必填的 `path`，以及「默认值会改变结果」的那几个参数各一行说明。这部分约 0.7k tokens，此前约 1.6k；技能目录自己多出一行，约 46 tokens，所以精简档每轮净省约 0.9k。29 个来源的 path 形状表、完整参数详解与重导规则都在 [IMPORT-GUIDE.zh-CN.md](IMPORT-GUIDE.zh-CN.md)，并注册为宿主运行时 skill **`dsh-chat-import-usage`**：Agent 在真要导入之前加载一次，而不是每轮请求都为它付费。其余 11 个工具在「全量」档是同一笔账。schema 与指南的一致性有两道测试守着：`test/import-guide.test.mjs` 要求指南的来源表与代码逐字一致；`test/tools-injection.test.mjs` 设了常驻 payload 上限，挡住说明重新长回 schema。
+
+`format: "joyclaw"` 读取 `%APPDATA%/JoyClaw/state/agents`（macOS 为 `~/Library/Application Support/JoyClaw/state/agents`）下的 JoyClaw pi-family v3 会话 JSONL（含 `sessions.json` 标题索引）；JoyClaw 与 OpenClaw 是不同产品，按路径区分（JoyClaw 路径独占）。

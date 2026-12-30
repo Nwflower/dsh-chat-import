@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { discoverSessions, clearScanCache, clearInflightScans, FORMATS, defaultRoots, layoutProject } from '../lib/discovery.mjs'
 import { SOURCES, fileFormatsForPath } from '../lib/discovery/registry.mjs'
+import { joinForPlatform } from '../lib/convert/util.mjs'
 import { DB_SUMMARY_FORMATS } from '../lib/discovery-host.mjs'
 import { memoryHost, withDirs } from './_support/discovery-host.mjs'
 
@@ -59,10 +60,40 @@ test('defaultRoots：env 注入（不读 process.env）——DSH_HOME / GROK_HOM
   assert.deepEqual(roots.cline, [join(HOME, 'cline-sessions'), join(HOME, 'cline-legacy')])
 })
 
+test('defaultRoots：platform 可注入，三平台同一套语义（不读宿主 process.platform）', () => {
+  // 回归：原先 joyclaw / trae / trae-cn / cline / cherrystudio 的 roots
+  // 读 process.platform，Windows 上构造的 win32 形态默认根在 Linux CI 上变 null 或 posix 形态。
+  const env = { APPDATA: 'C:/Users/u/AppData/Roaming', LOCALAPPDATA: 'C:/Users/u/AppData/Local', XDG_CONFIG_HOME: '/cfg' }
+  const win = defaultRoots({ home: 'C:/Users/u', env, platform: 'win32' })
+  const mac = defaultRoots({ home: '/Users/u', env: {}, platform: 'darwin' })
+  const lin = defaultRoots({ home: '/home/u', env, platform: 'linux' })
+
+  assert.equal(win.joyclaw, joinForPlatform('win32', env.APPDATA, 'JoyClaw', 'state', 'agents'))
+  assert.equal(mac.joyclaw, joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'JoyClaw', 'state', 'agents'))
+  assert.equal(lin.joyclaw, null)
+
+  assert.equal(win.trae[0], joinForPlatform('win32', env.APPDATA, 'Trae', 'User'))
+  assert.equal(mac.trae[0], joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'Trae', 'User'))
+  assert.equal(lin.trae[0], joinForPlatform('linux', '/cfg', 'Trae', 'User'))
+
+  assert.equal(win['trae-cn'][0], joinForPlatform('win32', env.APPDATA, 'Trae CN', 'ModularData', 'ai-agent'))
+  assert.equal(mac['trae-cn'][0], joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'Trae CN', 'ModularData', 'ai-agent'))
+  assert.equal(lin['trae-cn'][0], joinForPlatform('linux', '/cfg', 'Trae CN', 'ModularData', 'ai-agent'))
+
+  assert.ok(win.cline.includes(joinForPlatform('win32', env.APPDATA, 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev')))
+  assert.ok(mac.cline.includes(joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev')))
+  assert.ok(lin.cline.includes(joinForPlatform('linux', '/cfg', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev')))
+
+
+  assert.ok(win.cherrystudio.includes(joinForPlatform('win32', env.APPDATA, 'CherryStudio', 'Data', 'Agents', '.claude', 'projects')))
+  assert.ok(mac.cherrystudio.includes(joinForPlatform('darwin', '/Users/u', 'Library', 'Application Support', 'CherryStudio', 'Data', 'Agents', '.claude', 'projects')))
+  assert.ok(lin.cherrystudio.includes(joinForPlatform('linux', '/cfg', 'CherryStudio', 'Data', 'Agents', '.claude', 'projects')))
+})
+
 test('FORMATS 顺序固定（工具 schema enum 与默认扫描 / 流式产出顺序）', () => {
   assert.deepEqual(FORMATS, [
     'claude', 'codex', 'cursor', 'gemini', 'antigravity', 'reasonix', 'opencode', 'opencowork', 'mimocode',
-    'zcode', 'grokbuild', 'openclaw', 'pi', 'omp', 'hermes', 'kimi', 'kilocode', 'qoder', 'chatgpt', 'workbuddy', 'qwen', 'codebuddy',
+    'zcode', 'grokbuild', 'openclaw', 'joyclaw', 'pi', 'omp', 'hermes', 'kimi', 'kilocode', 'qoder', 'chatgpt', 'workbuddy', 'qwen', 'codebuddy',
     'continue', 'cline', 'goose', 'dsh4', 'zed', 'crush', 'teleagent', 'trae', 'trae-cn', 'doubao', 'vibe', 'codearts', 'dsh', 'copilot-vscode', 'copilot-cli', 'cherrystudio', 'jcode',
   ])
 })
