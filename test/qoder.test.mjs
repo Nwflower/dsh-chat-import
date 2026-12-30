@@ -306,6 +306,30 @@ test('同一条模型响应的 thinking/text/tool_use（同一 message.id）合�
   assertToolPairing(out.events)
 })
 
+test('工具结果关闭当前 message.id 分组：结果之后同 id 的 assistant 记录不跨结果合并', () => {
+  const asst = (block) => ({
+    type: 'assistant', uuid: 'a-' + Math.random().toString(36).slice(2), parentUuid: null,
+    sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { id: 'msg-same', role: 'assistant', content: [block] },
+  })
+  const raw = qoder([
+    userRec('跑两个命令'),
+    asst({ type: 'thinking', thinking: '先跑第一个' }),
+    asst({ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'a' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'A' }] }]),
+    asst({ type: 'tool_use', id: 'toolu_2', name: 'Bash', input: { command: 'b' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: 'B' }] }]),
+  ])
+  const out = convertQoderJsonl(raw, { sourcePath: '/p/x/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 2)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[0].toolResults[0].content[0].text, 'A')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['tool-call'])
+  assert.equal(steps[1].toolResults[0].content[0].text, 'B')
+  assertToolPairing(out.events)
+})
+
 // ── 活动分支重建 ──────────────────────────────────────────────────────────────
 // Qoder 的 JSONL 是带 uuid/parentUuid 的 DAG，每条记录后落 active-leaf 指明当前叶子；
 // 用户回退/编辑时写 rewound:true。以下 fixtures 显式给出 uuid/parentUuid/active-leaf，
