@@ -276,3 +276,181 @@ test('压缩边界：会话正好停在压缩点（末尾无后续记录）→ �
   assert.equal(out.compactions, 1)
   assert.equal(assertNativeCompaction(out.events), 1)
 })
+
+test('同一条模型响应的 thinking/text/tool_use（同一 message.id）合并为一步，下一轮再开新步', () => {
+  const asst = (msgId, block) => ({
+    type: 'assistant', uuid: 'a-' + Math.random().toString(36).slice(2), parentUuid: null,
+    sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { id: msgId, role: 'assistant', content: [block] },
+  })
+  const raw = qoder([
+    userRec('读文件'),
+    asst('msg-1', { type: 'thinking', thinking: '先读文件' }),
+    asst('msg-1', { type: 'text', text: '我来读。' }),
+    asst('msg-1', { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'a' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'A' }] }]),
+    asst('msg-2', { type: 'thinking', thinking: '再读一个' }),
+    asst('msg-2', { type: 'tool_use', id: 'toolu_2', name: 'Read', input: { file_path: 'b' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: 'B' }] }]),
+    asst('msg-3', { type: 'text', text: '完成' }),
+  ])
+  const out = convertQoderJsonl(raw, { sourcePath: '/p/x/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'text', 'tool-call'])
+  assert.equal(steps[0].toolCalls.length, 1)
+  assert.equal(steps[0].toolResults[0].content[0].text, 'A')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[1].toolResults[0].content[0].text, 'B')
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+  assertToolPairing(out.events)
+})
+
+test('工具结果关闭当前 message.id 分组：结果之后同 id 的 assistant 记录不跨结果合并', () => {
+  const asst = (block) => ({
+    type: 'assistant', uuid: 'a-' + Math.random().toString(36).slice(2), parentUuid: null,
+    sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { id: 'msg-same', role: 'assistant', content: [block] },
+  })
+  const raw = qoder([
+    userRec('跑两个命令'),
+    asst({ type: 'thinking', thinking: '先跑第一个' }),
+    asst({ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'a' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'A' }] }]),
+    asst({ type: 'tool_use', id: 'toolu_2', name: 'Bash', input: { command: 'b' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: 'B' }] }]),
+  ])
+  const out = convertQoderJsonl(raw, { sourcePath: '/p/x/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 2)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[0].toolResults[0].content[0].text, 'A')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['tool-call'])
+  assert.equal(steps[1].toolResults[0].content[0].text, 'B')
+  assertToolPairing(out.events)
+})
+
+// ── 活动分支重建 ──────────────────────────────────────────────────────────────
+// Qoder 的 JSONL 是带 uuid/parentUuid 的 DAG，每条记录后落 active-leaf 指明当前叶子；
+// 用户回退/编辑时写 rewound:true。以下 fixtures 显式给出 uuid/parentUuid/active-leaf，
+// 覆盖被放弃分支、并行工具扇出与回退到起点三种形态。
+
+function bUser(uuid, parentUuid, content, extra = {}) {
+  return {
+    type: 'user', uuid, parentUuid, sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { role: 'user', content }, ...extra,
+  }
+}
+function bAssistant(uuid, parentUuid, content) {
+  return {
+    type: 'assistant', uuid, parentUuid, sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { role: 'assistant', content },
+  }
+}
+function activeLeaf(leafUuid, extra = {}) {
+  return { type: 'active-leaf', leafUuid, explicit: false, sessionId: SID, timestamp: TS, ...extra }
+}
+
+test('活动分支：按 active-leaf 只导入当前分支，被放弃的编辑分支不导入', () => {
+  const raw = qoder([
+    bUser('u1', null, '第一个问题'),
+    bAssistant('a1', 'u1', [{ type: 'text', text: '被放弃的回答' }]),
+    activeLeaf('a1'),
+    activeLeaf('u1', { explicit: true, rewound: true }),
+    bUser('u2', 'u1', '改后的问题'),
+    bAssistant('a2', 'u2', [{ type: 'text', text: '新的回答' }]),
+    activeLeaf('a2'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.deepEqual(out.turns.map((t) => t.prompt), ['第一个问题', '改后的问题'])
+  const text = JSON.stringify(out.events)
+  assert.ok(!text.includes('被放弃的回答'))
+  assert.ok(text.includes('新的回答'))
+})
+
+test('活动分支：并行工具调用中不在父链上的 tool_result 按调用 ID 补回', () => {
+  const raw = qoder([
+    bUser('u1', null, '同时跑两个命令'),
+    bAssistant('a1', 'u1', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'echo one' } }]),
+    bAssistant('a2', 'a1', [{ type: 'tool_use', id: 'toolu_2', name: 'Bash', input: { command: 'echo two' } }]),
+    bUser('r1', 'a1', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'ONE' }] }]),
+    bUser('r2', 'a2', [{ type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: 'TWO' }] }]),
+    bAssistant('a3', 'r2', [{ type: 'text', text: '两个都跑完了' }]),
+    activeLeaf('a3'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.equal(out.toolCalls, 2)
+  assert.equal(out.droppedToolResults, 0)
+  const results = out.events.filter((e) => e.type === 'tool/result')
+  assert.equal(results.length, 2)
+  assert.deepEqual(results.map((e) => e.data.message.content[0].content[0].text), ['ONE', 'TWO'])
+  assertToolPairing(out.events)
+})
+
+test('活动分支：回退到起点（leafUuid:null）丢弃之前的分段，新根重新开始', () => {
+  const raw = qoder([
+    bUser('u1', null, '旧问题'),
+    bAssistant('a1', 'u1', [{ type: 'text', text: '旧回答' }]),
+    activeLeaf('a1'),
+    activeLeaf(null, { explicit: true, rewound: true }),
+    bUser('u2', null, '新问题'),
+    bAssistant('a2', 'u2', [{ type: 'text', text: '新回答' }]),
+    activeLeaf('a2'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.equal(out.turns.length, 1)
+  assert.equal(out.turns[0].prompt, '新问题')
+  assert.ok(!JSON.stringify(out.events).includes('旧回答'))
+})
+
+test('活动分支：isMeta / 侧链 / 仅转录可见记录不开轮，注入内容不进标题', () => {
+  const raw = qoder([
+    bUser('u1', null, '<system-reminder>\nThe user selected plugins'),
+    bUser('u2', 'u1', 'meta 注入', { isMeta: true }),
+    bUser('u3', 'u2', '侧链问题', { isSidechain: true }),
+    bUser('u4', 'u3', '仅转录可见', { isVisibleInTranscriptOnly: true }),
+    bUser('u5', 'u4', '真正的问题'),
+    bAssistant('a1', 'u5', [{ type: 'text', text: '回答' }]),
+    activeLeaf('a1'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.equal(out.turns.length, 1)
+  assert.equal(out.turns[0].prompt, '真正的问题')
+  assert.equal(out.title, '真正的问题')
+})
+
+test('活动分支：自引用父节点（初始 /new 记录）不导致遍历空转', () => {
+  const started = Date.now()
+  const raw = qoder([
+    bUser('root', 'root', '<command-name>/new</command-name>'),
+    activeLeaf('root'),
+    bUser('u1', 'root', '开始真正的问题'),
+    bAssistant('a1', 'u1', [{ type: 'text', text: '好的' }]),
+    activeLeaf('a1'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.ok(Date.now() - started < 1000)
+  assert.equal(out.turns.length, 1)
+  assert.equal(out.turns[0].prompt, '开始真正的问题')
+})
+
+test('活动分支：压缩分段按 active-leaf 保留，摘要仍进原生检查点', () => {
+  const raw = qoder([
+    bUser('u1', null, '压缩前的问题'),
+    bAssistant('a1', 'u1', [{ type: 'text', text: '压缩前的回答' }]),
+    activeLeaf('a1'),
+    { ...boundaryRec(), uuid: 'sb1', parentUuid: null },
+    { ...summaryRec(SUM1), uuid: 'us1', parentUuid: 'sb1' },
+    activeLeaf('us1'),
+    bUser('u2', 'us1', '压缩后的问题'),
+    bAssistant('a2', 'u2', [{ type: 'text', text: '压缩后的回答' }]),
+    activeLeaf('a2'),
+  ])
+  const out = convertQoderJsonl(raw, { fileStem: SID })
+  assert.equal(out.compactions, 1)
+  assert.equal(assertNativeCompaction(out.events), 1)
+  assert.deepEqual(out.turns.map((t) => t.prompt), ['压缩前的问题', '压缩后的问题'])
+  const derived = derivedSurfaceMessages(out.events)
+  assert.ok(!derived.some((d) => d.includes('压缩前的回答')))
+  assert.ok(derived.some((d) => d.includes('压缩后的回答')))
+})
