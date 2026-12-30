@@ -11,7 +11,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { convertJoyclawJson } from '../lib/convert/joyclaw.mjs'
-import { openclawDisplayNames } from '../lib/convert/openclaw.mjs'
+import { openclawDisplayNames, stripMessageIdSuffix } from '../lib/convert/openclaw.mjs'
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
 import { joyclawSource, openclawSource, joyclawStateDirs } from '../lib/discovery/jsonl.mjs'
 import { FORMATS, defaultRoots, fileFormatsForPath, sourceOf } from '../lib/discovery/registry.mjs'
@@ -199,6 +199,64 @@ test('local-jsonl 路径提示：JoyClaw 与 OpenClaw 是不同产品，按路�
   assert.equal(jcTool.events.filter((e) => e.type === 'tool/call').length, 1, 'joyclaw 解析出工具调用')
   assert.deepEqual(fileFormatsForPath(SESS_DIR + SEP + SID + '.jsonl'), ['joyclaw'])
   assert.deepEqual(fileFormatsForPath(hostAbs('C:/Users/u/.openclaw/agents/main/sessions/' + SID + '.jsonl')), ['openclaw'])
+})
+
+// stripMessageIdSuffix 是公共导出（openclaw 转换器、pi-family 钩子、发现层首问兜底标题都走它）。
+// 只应剥离「末尾那一整行、严格完整的 gateway 元数据」，不得吞掉正文中间或尾随正文。
+test('stripMessageIdSuffix：只剥末尾完整元数据行，不截断正文（对抗样本）', () => {
+  const keep = [
+    ['正文中间出现', 'line1\n[message_id: x]\nline2'],
+    ['末尾不完整（无闭合]）', 'body\n[message_id: abc'],
+    ['末尾不完整（只有前缀）', 'body\n[message_id:'],
+    ['元数据行后有尾随正文', 'body\n[message_id: x]\nmore body'],
+    ['元数据行后只有空白与尾随正文', 'body\n[message_id: x]  \nmore body'],
+    ['无冒号后空格', 'body\n[message_id:x]'],
+    ['元数据行首无换行（仅内容）', '[message_id: x]'],
+    ['id 为空', 'body\n[message_id: ]'],
+  ]
+  for (const [label, text] of keep) {
+    assert.equal(stripMessageIdSuffix(text), text, label)
+  }
+  const strip = [
+    ['多行里仅末行是元数据（只剥那一行）', 'body\n[message_id: a]\n[message_id: b]', 'body\n[message_id: a]'],
+    ['多行正文只剥最后一行', 'line1\nline2\n[message_id: x]', 'line1\nline2'],
+    ['元数据行带前后空白与尾随空行', 'body  \n[message_id: x]  \n', 'body'],
+    ['CRLF 行尾', 'body\r\n[message_id: x]\r\n', 'body'],
+    ['仅元数据行且前有换行：剥后轮次变空', '\n[message_id: x]', ''],
+    ['仅元数据行且前有 CRLF：剥后轮次变空', '\r\n[message_id: x]', ''],
+    ['合法正文讨论该文本且带真实尾缀', '请在文档解释 [message_id: x] 字段\n[message_id: msg_1]', '请在文档解释 [message_id: x] 字段'],
+  ]
+  for (const [label, text, expected] of strip) {
+    assert.equal(stripMessageIdSuffix(text), expected, label)
+  }
+})
+
+test('convertJoyclawJson / 发现层：正文里的 [message_id: ...] 不被截断（对抗样本）', async () => {
+  const mid = '第一行\n[message_id: x]\n尾行\n[message_id: msg_1]'
+  const raw = [H(), U('u1', null, mid), A('a1', 'u1', [{ type: 'text', text: 'ok' }])].join('\n') + '\n'
+  const out = convertJoyclawJson(raw, {})
+  const user = out.events.find((e) => e.type === 'user/message' && e.data.source.kind === 'user')
+  assert.equal(user.data.content[0].text, '第一行\n[message_id: x]\n尾行')
+  const host = memoryHost(withDirs(ROOT, new Map([
+    [SESS_DIR + SEP + SID + '.jsonl', { type: 'file', text: raw }],
+    [SESS_DIR + SEP + 'sessions.json', { type: 'file', text: '{}' }],
+  ])))
+  clearScanCache()
+  const found = await discoverSessions({ path: ROOT, format: 'joyclaw', host })
+  assert.equal(found.sessions[0].title, '第一行 [message_id: x] 尾行', '面板回退标题同样不截断正文')
+
+  // 末尾是不完整/无闭合元数据行时，同样不得截断正文；合规尾缀仍只剥最后一行
+  const bad = '第一行\n[message_id: abc'
+  const badRaw = [H(), U('u1', null, bad), A('a1', 'u1', [{ type: 'text', text: 'ok' }])].join('\n') + '\n'
+  const badOut = convertJoyclawJson(badRaw, {})
+  assert.equal(badOut.turns[0].prompt, bad, '不完整元数据行不截断真实正文')
+  const badHost = memoryHost(withDirs(ROOT, new Map([
+    [SESS_DIR + SEP + SID + '.jsonl', { type: 'file', text: badRaw }],
+    [SESS_DIR + SEP + 'sessions.json', { type: 'file', text: '{}' }],
+  ])))
+  clearScanCache()
+  assert.equal((await discoverSessions({ path: ROOT, format: 'joyclaw', host: badHost })).sessions[0].title,
+    '第一行 [message_id: abc', '发现层同样不截不完整元数据行')
 })
 
 // ── 审查回归：message_id 尾缀与标题口径一致 ──────────────────────────────────
