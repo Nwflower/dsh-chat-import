@@ -194,6 +194,51 @@ test('reasoning 事件前插到紧随其后的步；新开轮时清空不串轮'
   assert.equal(step2.content[0].text, '第二轮的思考')
 })
 
+test('多轮 reasoning → tool → result 各自成步，不合并进同一条助手消息', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('跑两步'),
+    reasoningRec('先做第一步'),
+    callRec('call_1', 'Bash'),
+    resultRec('call_1', '结果一'),
+    reasoningRec('再做第二步'),
+    callRec('call_2', 'Bash'),
+    resultRec('call_2', '结果二'),
+    assistantRec('都完成了'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[0].content[0].text, '先做第一步')
+  assert.equal(steps[0].toolCalls.length, 1)
+  assert.equal(steps[0].toolResults[0].content[0].text, '结果一')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[1].content[0].text, '再做第二步')
+  assert.equal(steps[1].toolCalls.length, 1)
+  assert.equal(steps[1].toolResults[0].content[0].text, '结果二')
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+})
+
+test('同一轮并行声明的多个调用共享一步，下一轮 reasoning 再开新步', () => {
+  const out = convertCodebuddyJsonl(cb([
+    userRec('并行'),
+    reasoningRec('同时读两个文件'),
+    callRec('call_p1', 'Read'),
+    callRec('call_p2', 'Read'),
+    resultRec('call_p1', 'A'),
+    resultRec('call_p2', 'B'),
+    reasoningRec('再跑一个'),
+    callRec('call_p3', 'Bash'),
+    resultRec('call_p3', 'C'),
+    assistantRec('完成'),
+  ]), { sourcePath: '/p/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.equal(steps[0].toolCalls.length, 2)
+  assert.equal(steps[1].toolCalls.length, 1)
+  assert.equal(steps[1].content[0].text, '再跑一个')
+  assert.equal(steps[2].content[0].type, 'text')
+})
+
 test('无后续步的 reasoning 被丢弃，不串到下一轮', () => {
   const out = convertCodebuddyJsonl(cb([
     userRec('问'),
