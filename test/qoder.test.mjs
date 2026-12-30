@@ -277,6 +277,35 @@ test('压缩边界：会话正好停在压缩点（末尾无后续记录）→ �
   assert.equal(assertNativeCompaction(out.events), 1)
 })
 
+test('同一条模型响应的 thinking/text/tool_use（同一 message.id）合并为一步，下一轮再开新步', () => {
+  const asst = (msgId, block) => ({
+    type: 'assistant', uuid: 'a-' + Math.random().toString(36).slice(2), parentUuid: null,
+    sessionId: SID, timestamp: TS, cwd: CWD,
+    message: { id: msgId, role: 'assistant', content: [block] },
+  })
+  const raw = qoder([
+    userRec('读文件'),
+    asst('msg-1', { type: 'thinking', thinking: '先读文件' }),
+    asst('msg-1', { type: 'text', text: '我来读。' }),
+    asst('msg-1', { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'a' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'A' }] }]),
+    asst('msg-2', { type: 'thinking', thinking: '再读一个' }),
+    asst('msg-2', { type: 'tool_use', id: 'toolu_2', name: 'Read', input: { file_path: 'b' } }),
+    userRec([{ type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: 'B' }] }]),
+    asst('msg-3', { type: 'text', text: '完成' }),
+  ])
+  const out = convertQoderJsonl(raw, { sourcePath: '/p/x/' + SID + '.jsonl' })
+  const steps = out.turns[0].steps
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps[0].content.map((b) => b.type), ['reasoning', 'text', 'tool-call'])
+  assert.equal(steps[0].toolCalls.length, 1)
+  assert.equal(steps[0].toolResults[0].content[0].text, 'A')
+  assert.deepEqual(steps[1].content.map((b) => b.type), ['reasoning', 'tool-call'])
+  assert.equal(steps[1].toolResults[0].content[0].text, 'B')
+  assert.deepEqual(steps[2].content.map((b) => b.type), ['text'])
+  assertToolPairing(out.events)
+})
+
 // ── 活动分支重建 ──────────────────────────────────────────────────────────────
 // Qoder 的 JSONL 是带 uuid/parentUuid 的 DAG，每条记录后落 active-leaf 指明当前叶子；
 // 用户回退/编辑时写 rewound:true。以下 fixtures 显式给出 uuid/parentUuid/active-leaf，
