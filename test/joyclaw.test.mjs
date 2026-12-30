@@ -21,6 +21,8 @@ import { assertEnvelopeHygiene } from './_support/envelope.mjs'
 import { assertToolPairing, assertMessageOrderLegal, assertSeqContinuity } from './_support/session-invariants.mjs'
 import { makeCtx, chatDef } from './_support/fake-host.mjs'
 import { memoryHost, withDirs, j } from './_support/discovery-host.mjs'
+import { join } from 'node:path'
+import { joinForPlatform } from '../lib/convert/util.mjs'
 import { hostAbs } from './_support/host-path.mjs'
 import { freshDshHome } from './_support/tmp-db.mjs'
 
@@ -267,25 +269,37 @@ test('import_chat joyclaw：sessions.json 缺失时标题同口径回退首条�
   assert.doesNotMatch(pinned && pinned.data.title, /内置会话名/)
 })
 
+// 两侧都注入 platform，验证同一套语义：Windows 默认根 = %APPDATA% 派生路径、macOS = ~/Library/...、
+// Linux 无官方安装包不给默认根；不依赖 runner 的 process.platform（本机 Windows 绿、Linux CI 红的根因）。
+const WIN_APPDATA = 'C:/Users/u/AppData/Roaming'
+const WIN_ROOT = joinForPlatform('win32', WIN_APPDATA, 'JoyClaw', 'state', 'agents')
+const WIN_HOME = 'C:/Users/u'
+const MAC_HOME = '/Users/u'
+const MAC_ROOT = '/Users/u/Library/Application Support/JoyClaw/state/agents'
+const LINUX_HOME = '/home/u'
+
 test('发现层：JoyClaw 官方 macOS 版（~/Library/Application Support/JoyClaw/state/agents）也在默认根内', () => {
   // 证据：JoyClaw 0.2.1 安装包自带 darwin-locale-sync / 卸载 .command（~/Library/Application Support/
   // JoyClaw/state）与 auto-updater 的 darwin 分支 —— macOS 是第一方发布平台。
-  const macDirs = joyclawStateDirs('/Users/u', {}, 'darwin')
-  assert.deepEqual(macDirs, ['/Users/u/Library/Application Support/JoyClaw/state/agents'])
-  assert.equal(joyclawStateDirs('/Users/u', { APPDATA: 'C:/elsewhere' }, 'darwin')[0],
-    '/Users/u/Library/Application Support/JoyClaw/state/agents', 'darwin 不用 APPDATA')
-  assert.deepEqual(joyclawStateDirs('/home/u', { XDG_CONFIG_HOME: '/cfg' }, 'linux'), [], 'Linux 无官方安装包，不给默认根')
-  // Windows 行为不变
-  const winRoot = defaultRoots({ home: hostAbs('C:/Users/u'), env: { APPDATA: hostAbs('C:/Users/u/AppData/Roaming') } }).joyclaw
-  assert.equal(winRoot, ROOT)
+  const macDirs = joyclawStateDirs(MAC_HOME, {}, 'darwin')
+  assert.deepEqual(macDirs, [MAC_ROOT])
+  assert.equal(joyclawStateDirs(MAC_HOME, { APPDATA: 'C:/elsewhere' }, 'darwin')[0],
+    MAC_ROOT, 'darwin 不用 APPDATA')
+  assert.deepEqual(joyclawStateDirs(LINUX_HOME, { XDG_CONFIG_HOME: '/cfg' }, 'linux'), [], 'Linux 无官方安装包，不给默认根')
+  // Windows 行为不变；三平台都经 defaultRoots({ platform }) 走同一条注入链
+  assert.equal(defaultRoots({ home: WIN_HOME, env: { APPDATA: WIN_APPDATA }, platform: 'win32' }).joyclaw, WIN_ROOT)
+  assert.equal(defaultRoots({ home: MAC_HOME, env: { APPDATA: 'C:/elsewhere' }, platform: 'darwin' }).joyclaw, MAC_ROOT)
+  assert.equal(defaultRoots({ home: LINUX_HOME, env: { APPDATA: WIN_APPDATA }, platform: 'linux' }).joyclaw, null)
 })
 
 test('发现层：默认根、路径独占、目录扫描只读 JoyClaw 转录且标题取 sessions.json', async () => {
   assert.ok(FORMATS.includes('joyclaw'))
   assert.equal(sourceOf('joyclaw'), joyclawSource)
-  const roots = defaultRoots({ home: hostAbs('C:/Users/u'), env: { APPDATA: hostAbs('C:/Users/u/AppData/Roaming') } })
-  assert.equal(roots.joyclaw, ROOT)
-  assert.equal(roots.openclaw, hostAbs('C:/Users/u/.openclaw/agents'))
+  const roots = defaultRoots({ home: WIN_HOME, env: { APPDATA: WIN_APPDATA }, platform: 'win32' })
+  assert.equal(roots.joyclaw, WIN_ROOT)
+  assert.equal(roots.openclaw, join('C:/Users/u', '.openclaw', 'agents'))
+  // macOS 默认根在注入 platform 后同样进入 defaultRoots（空格目录按 posix 口径拼）
+  assert.equal(defaultRoots({ home: MAC_HOME, env: {}, platform: 'darwin' }).joyclaw, MAC_ROOT)
 
   const ocDir = hostAbs('C:/Users/u/.openclaw/agents/main/sessions')
   const OCSEP = ocDir.includes(BSL) ? BSL : '/'
