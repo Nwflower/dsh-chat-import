@@ -53,7 +53,7 @@
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
-| `officeace` | OfficeAce session journal (conversation-events under <install>/data or ~/.office-claw/runtime/data) |
+| `officeace` | OfficeAce session journal (conversation-events under <base>/runtime/data or <base>/data; base = ~/.office-claw or $OFFICE_CLAW_DATA_DIR; portable <install>/data needs an explicit path) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` 本身不是来源，而是没有来源认领这个文件时的兜底入口。它会自动识别 `dsh` /
@@ -175,7 +175,9 @@ Codex 0.167+ 把已结束的历史会话压缩为 `rollout-*.jsonl.zst`，只有
 
 `officeace` 读取 OfficeAce 的会话日志：`<数据根>/conversation-events/<sha256(threadId)>/thread.json` 与一个或
 多个 `<lo>-<hi>.json` 事件分片（JSON 数组，元素是 `conversation.event` 记录）。数据根在便携安装下是
-`<安装目录>/data`，否则是 `$OFFICE_CLAW_DATA_DIR/runtime/data`（默认 `~/.office-claw/runtime/data`）。
+`<安装目录>/data`；不传 `path` 时，默认发现对基准目录（绝对 `OFFICE_CLAW_DATA_DIR`，缺省
+`~/.office-claw`）并列扫三个候选根：`<base>/conversation-events`、`<base>/data/conversation-events`、
+`<base>/runtime/data/conversation-events`（不存在的候选自动跳过）。
 线程元数据（标题、cwd、创建时间、模型）读同级的 `storage.sqlite`（`oc_kv_hash` 表，键
 `office-claw:thread:<threadId>`）；库缺失时标题回退首条提问。用户提问、流式正文与思考增量、工具入参与
 完整工具结果（SQLite 物化视图把结果截断到 221 字符）都从事件日志重建。可以传线程目录、分片文件或整个

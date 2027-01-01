@@ -55,7 +55,7 @@ database → one session; a directory → batch. Root shapes:
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
-| `officeace` | OfficeAce session journal (conversation-events under <install>/data or ~/.office-claw/runtime/data) |
+| `officeace` | OfficeAce session journal (conversation-events under <base>/runtime/data or <base>/data; base = ~/.office-claw or $OFFICE_CLAW_DATA_DIR; portable <install>/data needs an explicit path) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` is not a source of its own: it is the fallback entry for a file no source claimed.
@@ -196,8 +196,10 @@ lost. Discarded duplicate snapshots are reported in `collapsedSnapshots` and
 
 `officeace` reads OfficeAce's conversation journal: `<data root>/conversation-events/<sha256(threadId)>/thread.json`
 plus one or more `<lo>-<hi>.json` event shards (a JSON array of `conversation.event` records). The data root is
-`<install dir>/data` for a portable install, or `$OFFICE_CLAW_DATA_DIR/runtime/data` (default
-`~/.office-claw/runtime/data`). Thread metadata (title, cwd, createdAt, preferredModel) is read from the sibling
+`<install dir>/data` for a portable install; without an explicit `path`, discovery
+scans three candidate roots under the base directory — an absolute `$OFFICE_CLAW_DATA_DIR`
+or `~/.office-claw` — namely `<base>/conversation-events`, `<base>/data/conversation-events`
+and `<base>/runtime/data/conversation-events` (missing candidates are skipped). Thread metadata (title, cwd, createdAt, preferredModel) is read from the sibling
 `storage.sqlite` (`oc_kv_hash`, `office-claw:thread:<threadId>`); without it the title falls back to the first user
 prompt. User prompts, streamed text/reasoning deltas, tool inputs and full tool results (the SQLite materialised
 view truncates results at 221 chars) are reconstructed from the event log. Pass a thread directory, a shard file,

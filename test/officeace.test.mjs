@@ -5,7 +5,7 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { convertOfficeaceJson } from '../lib/convert/officeace.mjs'
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
@@ -675,15 +675,77 @@ test('officeaceThreadDirOf / officeaceIsSessionDir: 分片文件归一到线程�
   assert.equal(await officeaceIsSessionDir({ stat: async () => null }, 'a/b/c'), false)
 })
 
-test('officeaceRoots: 默认 ~/.office-claw/runtime/data；OFFICE_CLAW_DATA_DIR 绝对路径覆盖', () => {
+test('officeaceRoots: 默认根 = base 下三候选（conversation-events / data / runtime/data）；OFFICE_CLAW_DATA_DIR 换 base', () => {
   const home = hostAbs('C:/Users/tester')
-  assert.deepEqual(officeaceRoots(home, {}), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
+  const base = join(home, '.office-claw')
+  const expected = [
+    join(base, 'conversation-events'),
+    join(base, 'data', 'conversation-events'),
+    join(base, 'runtime', 'data', 'conversation-events'),
+  ]
+  assert.deepEqual(officeaceRoots(home, {}), expected)
   const envOverride = hostAbs('D:/office-data')
-  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: envOverride }),
-    [join(envOverride, 'runtime', 'data', 'conversation-events')])
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: envOverride }), [
+    join(envOverride, 'conversation-events'),
+    join(envOverride, 'data', 'conversation-events'),
+    join(envOverride, 'runtime', 'data', 'conversation-events'),
+  ])
   // 相对路径 / 空白串忽略（不产出指向工作目录的假根）
-  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: '  ' }), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
-  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: 'relative/path' }), [join(home, '.office-claw', 'runtime', 'data', 'conversation-events')])
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: '  ' }), expected)
+  assert.deepEqual(officeaceRoots(home, { OFFICE_CLAW_DATA_DIR: 'relative/path' }), expected)
+  // 无 home 无 env → 空数组（不产出相对假根）
+  assert.deepEqual(officeaceRoots('', {}), [])
+})
+
+// 默认发现根候选夹具：在任意 eventsRoot 下摆一个线程目录（thread.json + 单分片）。
+function threadTree(eventsRoot, threadId = THREAD, dirHash = DIRHASH) {
+  const dir = join(eventsRoot, dirHash)
+  return new Map([
+    [join(dir, 'thread.json'), { type: 'file', text: JSON.stringify({ threadId, epoch: 0, headV: 1, updatedAt: T0 + 50000, lastTurnStartedAt: T0 }), mtimeMs: T0 + 50000 }],
+    [join(dir, '1-13.json'), { type: 'file', text: events(fullTurnEvents()), mtimeMs: T0 + 40000 }],
+  ])
+}
+
+test('发现层：老布局 ~/.office-claw/data/conversation-events 不传 path 也能发现（默认根候选）', async (t) => {
+  // discoverSessions → defaultRoots 读 process.env（无 env 注入面），仿 hermes-roots 的 save/restore
+  const prev = process.env.OFFICE_CLAW_DATA_DIR
+  delete process.env.OFFICE_CLAW_DATA_DIR
+  t.after(() => { if (prev !== undefined) process.env.OFFICE_CLAW_DATA_DIR = prev })
+  const home = hostAbs('C:/Users/tester')
+  const clawBase = join(home, '.office-claw')
+  // 老布局与现行 runtime/data 布局各放一个线程：两候选都要命中，且各算一次不重不漏
+  const files = new Map([
+    ...threadTree(join(clawBase, 'data', 'conversation-events'), 'thread_legacy00000000001', 'b'.repeat(64)),
+    ...threadTree(join(clawBase, 'runtime', 'data', 'conversation-events')),
+  ])
+  const host = memoryHost(withDirs(clawBase, files))
+  const { sessions } = await discoverSessions({ format: 'officeace', home, host, imports: {}, cache: new Map() })
+  assert.deepEqual(sessions.map((s) => s.sessionId).sort(), ['thread_legacy00000000001', THREAD],
+    '老布局线程必须进默认根发现（撤掉 roots 三候选修复时此断言红）')
+  assert.equal(sessions.length, 2, '两布局各一次，不重复')
+})
+
+test('发现层：OFFICE_CLAW_DATA_DIR 直接指到数据根（便携 <安装>/data 同款）不传 path 也能发现', async (t) => {
+  const prev = process.env.OFFICE_CLAW_DATA_DIR
+  process.env.OFFICE_CLAW_DATA_DIR = hostAbs('D:/portable-data')
+  t.after(() => { if (prev === undefined) delete process.env.OFFICE_CLAW_DATA_DIR; else process.env.OFFICE_CLAW_DATA_DIR = prev })
+  const envBase = hostAbs('D:/portable-data')
+  const host = memoryHost(withDirs(envBase, threadTree(join(envBase, 'conversation-events'))))
+  const home = hostAbs('C:/Users/nobody')
+  const { sessions } = await discoverSessions({ format: 'officeace', home, host, imports: {}, cache: new Map() })
+  assert.equal(sessions.length, 1, 'env 直指数据根时第三候选 <base>/conversation-events 要命中')
+  assert.equal(sessions[0].sessionId, THREAD)
+  assert.equal(sessions[0].sourcePath, join(envBase, 'conversation-events', DIRHASH))
+})
+
+// ── 注释守卫 ───────────────────────────────────────────────────────────────
+test('officeace 源注释无「……」省略号占位残留（guard：故意把注释改回占位时此断言红）', () => {
+  // 8c38d3b 曾在 convert/officeace.mjs:480 留下「轮次……仍打开」的没写完句子。
+  // 单一 U+2026 作枚举省略（sources 头的「lastTurnStartedAt …」）是合法的，双连才是占位残留形状。
+  for (const rel of ['../lib/convert/officeace.mjs', '../lib/sources/officeace.mjs', '../lib/discovery/officeace.mjs']) {
+    const text = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    assert.ok(!text.includes('……'), rel + ' 含「……」省略号占位残留')
+  }
 })
 
 // ── 发现层 ─────────────────────────────────────────────────────────────────
@@ -913,4 +975,58 @@ test('损坏的 officeace 目录不影响批量其它会话（坏会话隔离）
 beforeEach(() => {
   process.env.DSH_HOME = freshDshHome('dsh-home-')
   clearScanCache()
+})
+
+// 真宿主（Cordis 代理）的 ctx 只对 inject 过的服务放行属性读取，读未声明属性直接抛
+// `cannot get property "<prop>" without inject`（见 @deepseek-ai/cordis/lib/index.js:675）。
+// 假宿主 makeCtx 是普通对象，读不到只返回 undefined，所以「探测 ctx.stat」这种写法在
+// 假宿主下一直绿、真宿主下目录导入必挂（只有分片文件分支不走 dirSingle 才侥幸成功）。
+// 用 Proxy 钉住这条宿主差异：只放行 fs / tools / sessionPersistence / get / inject / on / effect，
+// 其余属性读取抛错，与真宿主同形。
+function cordisLikeCtx(baseCtx) {
+  const allowed = new Set(['fs', 'tools', 'sessionPersistence', 'get', 'inject', 'on', 'effect'])
+  return new Proxy(baseCtx, {
+    get(target, prop, receiver) {
+      if (!allowed.has(prop)) throw new Error(`cannot get property "${String(prop)}" without inject`)
+      return Reflect.get(target, prop, receiver)
+    },
+    has(target, prop) {
+      return allowed.has(prop) && Reflect.has(target, prop)
+    },
+  })
+}
+
+test('officeaceIsSessionDir / 目录导入：Cordis 代理 ctx（未 inject 属性即抛）下识别线程目录', async () => {
+  const root = join(process.env.DSH_HOME, 'oa-cordis')
+  const dir = join(root, 'conversation-events', 'e'.repeat(64))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'thread.json'), JSON.stringify({ threadId: THREAD, headV: 1, epoch: 0 }), 'utf-8')
+  writeFileSync(join(dir, '1-13.json'), events(fullTurnEvents()), 'utf-8')
+  const { ctx } = makeCtx(null, { real: true })
+  apply(ctx)
+  const proxyCtx = cordisLikeCtx(ctx)
+  assert.equal(await officeaceIsSessionDir(proxyCtx, dir), true)
+  assert.equal(await officeaceIsSessionDir(proxyCtx, root), false)
+  const tool = chatDef(proxyCtx, 'officeace')
+  const single = await tool.execute({ path: dir })
+  assert.equal(single.status, 'imported', 'Cordis 代理下线程目录导入成功：' + JSON.stringify(single))
+  // 另起宿主避免registry 已导入短路径干扰批量计数
+  const { ctx: ctx2 } = makeCtx(null, { real: true })
+  apply(ctx2)
+  const tool2 = chatDef(cordisLikeCtx(ctx2), 'officeace')
+  const batch = await tool2.execute({ path: root })
+  assert.equal(batch.total, 1, 'Cordis 代理下数据根目录批量发现 1 个线程')
+  assert.equal(batch.imported, 1, 'Cordis 代理下批量成功导入 1 个线程：' + JSON.stringify(batch))
+  const batch2 = await tool2.execute({ path: join(root, 'conversation-events') })
+  assert.equal(batch2.alreadyImported, 1, 'Cordis 代理下 conversation-events 目录亦可达（幂等命中）')
+  const preview = await tool.execute({ path: dir, preview: true })
+  assert.equal(preview.mode, 'single', 'Cordis 代理下线程目录预览走单会话分支')
+  assert.equal(preview.preview, true)
+  assert.ok(preview.turns >= 1 && preview.messages >= 1 && preview.skipped === 0,
+    'Cordis 代理下目录预览产出轮次与消息：' + JSON.stringify(preview))
+  const previewBatch = await tool2.execute({ path: root, preview: true })
+  assert.equal(previewBatch.total, 1, 'Cordis 代理下数据根批量预览识别 1 个线程')
+  assert.notEqual(previewBatch.results[0].status, 'failed',
+    'Cordis 代理下批量预览无失败条目：' + JSON.stringify(previewBatch.results[0]))
+  assert.ok(previewBatch.results[0].turns >= 1, 'Cordis 代理下批量预览产出轮次')
 })
