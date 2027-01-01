@@ -22,8 +22,7 @@ const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 
 // 在指定路径建一个最小千问二代库（chats/sub_chats/messages，秒级时间、全合成正文）。
 // 用 CREATE TABLE IF NOT EXISTS 仅在**同一夹具被重复 seed 同一路径**时避免撞车；
-// 本套用例仍然依赖 qwenDefaultDbPaths() 在 POSIX 上把 APPDATA 当可注入根，
-// 让 CN / intl 落到临时目录下两个不同文件，绝不把「两库并存」塌成单库。
+// 双默认库靠 withAppDataRoot 注入的隔离根分址（见下），绝不把「两库并存」塌成单库。
 function seedDb(dbPath, chatId, title, question) {
   mkdirSync(join(dbPath, '..'), { recursive: true })
   const db = new DatabaseSync(dbPath)
@@ -137,20 +136,27 @@ test('A 端到端：纯图片会话（读失败）导入成功、不报 no user 
 // 打不开。发现层（claude.mjs 的 roots / qwenRuntimeIds）本就并列两库，导入侧必须同源。
 function withAppDataRoot(fn) {
   const appData = mkdtempSync(join(tmpdir(), 'dsh-qwen-b-'))
-  const prevAppData = process.env.APPDATA
-  const prevDSH = process.env.DSH_HOME
+  const prev = {
+    APPDATA: process.env.APPDATA,
+    QWENWORK_APPDATA: process.env.QWENWORK_APPDATA,
+    DSH_HOME: process.env.DSH_HOME,
+  }
+  const restore = () => {
+    for (const key of ['APPDATA', 'QWENWORK_APPDATA', 'DSH_HOME']) {
+      if (prev[key] === undefined) delete process.env[key]; else process.env[key] = prev[key]
+    }
+    rmSync(appData, { recursive: true, force: true })
+  }
+  // Windows 的隔离根走 APPDATA（win32 分支只认它）；POSIX 走 QWENWORK_APPDATA
+  // （那里 APPDATA 不再参与默认根）。两个都注入，CN / intl 在任一平台都落进临时目录
+  // 的两个不同文件。
   process.env.APPDATA = appData
+  process.env.QWENWORK_APPDATA = appData
   process.env.DSH_HOME = freshDshHome('dsh-home-qwen-b-')
   try {
-    return Promise.resolve(fn(appData, qwenDefaultDbPaths())).finally(() => {
-      if (prevAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = prevAppData
-      if (prevDSH === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevDSH
-      rmSync(appData, { recursive: true, force: true })
-    })
+    return Promise.resolve(fn(appData, qwenDefaultDbPaths())).finally(restore)
   } catch (err) {
-    if (prevAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = prevAppData
-    if (prevDSH === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevDSH
-    rmSync(appData, { recursive: true, force: true })
+    restore()
     return Promise.reject(err)
   }
 }

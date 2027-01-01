@@ -192,18 +192,60 @@ test('qwenDefaultDbPaths：Windows / POSIX 双发行根并列', () => {
     '/home/u/.config/QwenWorkCN/data/agents.db',
     '/home/u/.config/QwenWork/data/agents.db',
   ])
-  // POSIX 上显式注入 APPDATA（测试/隔离根）时两发行库并列在同一可隔离根下，不落出临时目录
-  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata' }, 'linux'), [
-    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
-    '/tmp/isolated-appdata/QwenWork/data/agents.db',
-  ])
-  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata', XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
-    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
-    '/tmp/isolated-appdata/QwenWork/data/agents.db',
-  ])
   assert.deepEqual(qwenDefaultDbPaths('/home/u', { XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
     '/tmp/xdg/QwenWorkCN/data/agents.db',
     '/tmp/xdg/QwenWork/data/agents.db',
+  ])
+})
+
+// 失效族（S2）：POSIX 上 APPDATA 被当成数据根。Wine / 兼容层的 Linux 环境带着 APPDATA，
+// 于是发现层去一个不存在（或不属于本产品）的根下找库，会话一条也列不出来，用户显式设的
+// XDG_CONFIG_HOME 反而被忽略。修复：APPDATA 只在 win32 分支求值，隔离根改用专用变量
+// QWENWORK_APPDATA。撤掉修复（POSIX 分支写回 env.APPDATA 优先）时前两条断言必须变红。
+test('qwenDefaultDbPaths：POSIX 默认根是 XDG，泄漏进来的 APPDATA 不改写它', () => {
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata' }, 'linux'), [
+    '/home/u/.config/QwenWorkCN/data/agents.db',
+    '/home/u/.config/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { APPDATA: '/tmp/isolated-appdata', XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
+    '/tmp/xdg/QwenWorkCN/data/agents.db',
+    '/tmp/xdg/QwenWork/data/agents.db',
+  ])
+})
+
+// 测试/隔离根注入走专用变量（与 deja 侧 DEJA_QWENWORK_APPDATA 同口径），只认绝对路径。
+// 肯定式差分：注入生效时两库换到隔离根；不注入、给相对路径或空串时逐字回到默认根。
+// win32 的真根仍是 APPDATA（专用变量不得越权），darwin 两个变量都不参与。
+test('qwenDefaultDbPaths：QWENWORK_APPDATA 覆盖 POSIX 隔离根，只认绝对路径且不越平台', () => {
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { QWENWORK_APPDATA: '/tmp/isolated-appdata' }, 'linux'), [
+    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
+    '/tmp/isolated-appdata/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { QWENWORK_APPDATA: '/tmp/isolated-appdata', XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
+    '/tmp/isolated-appdata/QwenWorkCN/data/agents.db',
+    '/tmp/isolated-appdata/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { QWENWORK_APPDATA: 'isolated-appdata', XDG_CONFIG_HOME: '/tmp/xdg' }, 'linux'), [
+    '/tmp/xdg/QwenWorkCN/data/agents.db',
+    '/tmp/xdg/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/home/u', { QWENWORK_APPDATA: '' }, 'linux'), [
+    '/home/u/.config/QwenWorkCN/data/agents.db',
+    '/home/u/.config/QwenWork/data/agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('C:\\Users\\u', {
+    APPDATA: 'C:\\Users\\u\\AppData\\Roaming',
+    QWENWORK_APPDATA: '/tmp/isolated-appdata',
+  }, 'win32'), [
+    'C:\\Users\\u\\AppData\\Roaming\\QwenWorkCN\\data\\agents.db',
+    'C:\\Users\\u\\AppData\\Roaming\\QwenWork\\data\\agents.db',
+  ])
+  assert.deepEqual(qwenDefaultDbPaths('/Users/u', {
+    APPDATA: '/tmp/isolated-appdata',
+    QWENWORK_APPDATA: '/tmp/other',
+  }, 'darwin'), [
+    '/Users/u/Library/Application Support/QwenWorkCN/data/agents.db',
+    '/Users/u/Library/Application Support/QwenWork/data/agents.db',
   ])
 })
 
@@ -243,6 +285,38 @@ test('readQwenDbSummaries / readQwenDb：只列有正文的会话、过滤删除
 })
 
 // ── 发现层 ──────────────────────────────────────────────────────────────────
+
+// 发现层净效果（S2）：Wine / 兼容层的 Linux 环境带着 APPDATA，二代默认根仍须落在 XDG 根——
+// 修复前 defaultRoots 会跟随 APPDATA（posix 拼接出 'C:\\wine\\...QwenWorkCN/...' 这种本机不存在的
+// 路径），面板一条二代会话都列不出来。撤掉修复时本用例的断言①必须变红。
+test('qwen 双代根（Linux + Wine 泄漏 APPDATA）：默认根仍走 XDG，QWENWORK_APPDATA 才换址', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'linux' })
+  try {
+    const home = '/home/tester'
+    const env = {
+      HOME: home,
+      APPDATA: 'C:\\wine\\drive_c\\users\\tester\\AppData\\Roaming',
+      XDG_CONFIG_HOME: '/home/tester/.config',
+    }
+    const roots = defaultRoots({ home, env }).qwen
+    assert.equal(roots.length, 3, JSON.stringify(roots))
+    // ① 一代 projects 根不变，二代两库并列且都在 XDG 根下（绝不跟随 APPDATA）
+    assert.equal(roots[0], join(home, '.qwenworkcn', 'projects'))
+    assert.deepEqual(roots.slice(1), [
+      '/home/tester/.config/QwenWorkCN/data/agents.db',
+      '/home/tester/.config/QwenWork/data/agents.db',
+    ], 'Linux 默认根不得跟随泄漏的 APPDATA：' + JSON.stringify(roots))
+    // ② 肯定式差分：注入专用变量时 roots 同步移到隔离根（发现层确实透传 env）
+    const injected = defaultRoots({ home, env: Object.assign({}, env, { QWENWORK_APPDATA: '/srv/qwen-iso' }) }).qwen
+    assert.deepEqual(injected.slice(1), [
+      '/srv/qwen-iso/QwenWorkCN/data/agents.db',
+      '/srv/qwen-iso/QwenWork/data/agents.db',
+    ])
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor)
+  }
+})
 
 test('qwen 双代根：defaultRoots / matchFile 同时认一代 projects 与二代 agents.db', () => {
   const home = 'C:\\Users\\tester'
@@ -732,17 +806,22 @@ function gen1DirWithDb(f, root, sids) {
 }
 
 function qwenDiscoveryHost(projects, files, summaries) {
-  // 让 qwenRuntimeIds 的双默认库与夹具同址：与 import 侧一样按 APPDATA 注入，
-  // POSIX 上两库也落在临时根，绝不会读到用户真实库。
-  const prevAppData = process.env.APPDATA
-  process.env.APPDATA = join(projects, '..', 'appdata')
+  // 让 qwenRuntimeIds 的双默认库与夹具同址：与 import 侧一样注入隔离根——Windows 走 APPDATA
+  // （win32 分支只认它），POSIX 走 QWENWORK_APPDATA（那里 APPDATA 不再参与默认根）。两库都
+  // 落在临时根，绝不会读到用户真实库。
+  const root = join(projects, '..', 'appdata')
+  const prev = { APPDATA: process.env.APPDATA, QWENWORK_APPDATA: process.env.QWENWORK_APPDATA }
+  process.env.APPDATA = root
+  process.env.QWENWORK_APPDATA = root
   const [cnPath, intlPath] = qwenDefaultDbPaths(homedir(), process.env)
   files.set(cnPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 })
   files.set(intlPath, { type: 'file', text: 'SQLite format 3', mtimeMs: 1786000003000 })
   const host = memoryHost(withDirs(projects, files))
   host.dbSessions = (kind) => (kind === 'qwen' ? summaries : null)
   return { host, restoreEnv: () => {
-    if (prevAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = prevAppData
+    for (const key of ['APPDATA', 'QWENWORK_APPDATA']) {
+      if (prev[key] === undefined) delete process.env[key]; else process.env[key] = prev[key]
+    }
   } }
 }
 

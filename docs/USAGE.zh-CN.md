@@ -63,7 +63,7 @@ import_chat({ format: "local-jsonl", path: "D:\downloads\session.jsonl" })
 import_chat({ format: "local-jsonl", path: "D:\downloads\unknown.jsonl", parseFormat: "claude" })
 ```
 
-`format: "chatgpt"` / `"opencode"` / `"kilocode"` / `"teleagent"` / `"trae"` / `"zcode"` / `"hermes"` 以及其余一库多会话的来源，恒返回批量结果：一个文件或数据库里装着全部会话，一次调用就能让每段对话各自成为独立会话。`format: "qwen"` 覆盖两代存储：二代 `agents.db` 恒批量；一代 `.jsonl` 单文件是单会话（目录批量则是多条）。
+`format: "chatgpt"` / `"opencode"` / `"kilocode"` / `"teleagent"` / `"trae"` / `"zcode"` / `"hermes"` 以及其余一库多会话的来源，恒返回批量结果：一个文件或数据库里装着全部会话，一次调用就能让每段对话各自成为独立会话。`format: "qwen"` 覆盖两代存储：二代 `agents.db` 恒批量；一代 `.jsonl` 单文件是单会话（目录批量则是多条）。二代默认根：Windows 是 `%APPDATA%/QwenWorkCN/data`（国际版 `QwenWork` 并列其后），Linux 是 `$XDG_CONFIG_HOME/QwenWorkCN/data`（未设置时用 `~/.config`），macOS 是 `~/Library/Application Support/QwenWorkCN/data`（这一档不接受任何环境变量改址）；Linux 等 XDG 平台上可设 `QWENWORK_APPDATA`（绝对路径）整体改址。
 
 `format: "opencode"` 认 opencode 的两个存储世代并自动分派：V1 是 `session` / `message` / `part`，V2 是 opencode 2.x 的 `session_v2` / `session_message`。两代共用同一个 `opencode.db`；V1 那三张表只是 V1→V2 迁移的来源，迁移之后旧行仍留在库里。插件只读命中的那一代，所以同一个会话不会被导入两次；两代都没有的库会直接报错，而不是显示成「没有会话」。
 
