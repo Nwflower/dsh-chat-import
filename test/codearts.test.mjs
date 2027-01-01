@@ -12,6 +12,7 @@ import {
   codeartsUserDataDirs,
   listCodeartsSessions,
   codeartsSubSessionMarker,
+  codeartsIsSessionDir,
   readCodeartsSessionSummary,
   previewCodeartsDirectory,
   previewCodeartsFile,
@@ -19,7 +20,10 @@ import {
 import { convertLocalJsonl } from '../lib/convert/local-jsonl.mjs'
 import { discoverSessions } from '../lib/discovery.mjs'
 import { apply } from '../lib/index.mjs'
+import { fsStatOf } from '../lib/discovery/session-dirs.mjs'
+import { targetPath } from '../lib/tools/source-derive.mjs'
 import { hostAbs } from './_support/host-path.mjs'
+import { cordisLikeCtx } from './_support/cordis-ctx.mjs'
 import { makeCtx, toolDef } from './_support/fake-host.mjs'
 import { freshDshHome } from './_support/tmp-db.mjs'
 import { clearScanCache } from '../lib/discovery/scan-cache.mjs'
@@ -821,6 +825,71 @@ test('previewCodeartsFile & previewCodeartsDirectory: 只读预览目录与单�
     const dir = await previewCodeartsDirectory(ctx, { displayPath: tmp }, {})
     assert.equal(dir.total, 1)
     assert.equal(dir.results[0].title, 'Preview Session')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+// ── Cordis 宿主形态（读未 inject 属性即抛）─────────────────────────────────
+// 真宿主 ctx 是 Cordis 代理：读未 inject 的属性（如 .stat）本身即抛
+// `cannot get property "stat" without inject`。codearts 目录判据改成只吃注入的 statOf 后，工具面
+// dirSingle 走 (c, target) => codeartsIsSessionDir(fsStatOf(c), targetPath(c, target))，全程只碰已注入
+// 的 fs。假宿主 makeCtx 是普通对象（读 .stat 只回 undefined），挡不住这条回归——故用 Proxy 钉住。
+// 撤掉修复（谓词回到探测式 hostOrCtx.stat）本用例必红：把 fsStatOf(proxyCtx) 当 hostOrCtx 传进探测式，
+// 探测式会去读 hostOrCtx.fs.stat → 函数对象上 .fs 是 undefined → 抛错，断言拿不到 true。
+test('codeartsIsSessionDir: Cordis 代理 ctx 下 fsStatOf 注入判会话目录（工具面 dirSingle 同款调用）', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-codearts-cordis-'))
+  try {
+    const bucket = join(tmp, '2026-10-30-05-47-28-a198caeba310ddb3')
+    const sessionDir = join(bucket, 'ff119714-beda-42a7-b9c2-06ee66fb0927')
+    mkdirSync(sessionDir, { recursive: true })
+    writeFileSync(join(sessionDir, 'meta.json'), JSON.stringify(syntheticMeta()))
+    writeFileSync(join(sessionDir, 'history.jsonl'), syntheticJsonl())
+
+    const { ctx } = makeCtx(null, { real: true }) // fs.stat 回退真实 statSync，读磁盘上的合成夹具
+    const proxyCtx = cordisLikeCtx(ctx)
+
+    // 谓词面：注入 fsStatOf(proxyCtx) 判会话目录 true、启动桶（无 history.jsonl）false
+    assert.equal(await codeartsIsSessionDir(fsStatOf(proxyCtx), sessionDir), true, 'Cordis 代理下会话目录应判 true')
+    assert.equal(await codeartsIsSessionDir(fsStatOf(proxyCtx), bucket), false, 'Cordis 代理下启动桶（无 history.jsonl）不应判会话')
+
+    // 工具面 dirSingle 同款调用面：codeartsIsSessionDir(fsStatOf(c), targetPath(c, target))
+    const target = { targetKey: sessionDir, displayPath: sessionDir }
+    assert.equal(await codeartsIsSessionDir(fsStatOf(proxyCtx), targetPath(proxyCtx, target)), true,
+      'Cordis 代理下工具面 dirSingle 谓词不再抛 cannot get property')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+// 目录目标端到端（假宿主）——会话目录走 dirSingle 单会话分支、sessions 根走批量；预览同口径。
+// 守护「目录目标恢复可用」：dirSingle（fsStatOf）串起来后整条目录导入/预览路径行为与修复前一致。
+test('import_chat codearts 目录目标端到端：会话目录走 dirSingle、sessions 根走批量与预览', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-codearts-dirsingle-'))
+  try {
+    const bucket = join(tmp, '2026-10-30-05-47-28-a198caeba310ddb3')
+    const sessionDir = join(bucket, 'ff119714-beda-42a7-b9c2-06ee66fb0927')
+    mkdirSync(sessionDir, { recursive: true })
+    writeFileSync(join(sessionDir, 'meta.json'), JSON.stringify(syntheticMeta({ session_id: 'ff119714-beda-42a7-b9c2-06ee66fb0927', title: 'DirSingle Session' })))
+    writeFileSync(join(sessionDir, 'history.jsonl'), syntheticJsonl())
+
+    const { ctx, persistence } = makeCtx(null, { real: true })
+    apply(ctx)
+    const importTool = toolDef(ctx, 'import_chat')
+
+    // 会话目录本身 → dirSingle=true → 单会话导入
+    const single = await importTool.execute({ format: 'codearts', path: sessionDir })
+    assert.equal(single.status, 'imported', '会话目录经 dirSingle 单会话导入：' + JSON.stringify(single))
+    assert.equal(single.turns, 1)
+    assert.equal(persistence.sessions.size, 1)
+
+    // sessions 根（含该会话）→ 批量发现；预览同口径（另起宿主避免 registry 幂等干扰计数）
+    const { ctx: ctx2 } = makeCtx(null, { real: true })
+    apply(ctx2)
+    const tool2 = toolDef(ctx2, 'import_chat')
+    const preview = await tool2.execute({ format: 'codearts', path: tmp, preview: true })
+    assert.equal(preview.mode, 'batch', 'sessions 根走批量预览分支')
+    assert.equal(preview.total, 1, 'sessions 根批量预览发现 1 个会话：' + JSON.stringify(preview))
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
