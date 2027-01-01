@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">问题修复</h3>
+
+- **Mistral Vibe 与 CodeArts 的目录导入在真实宿主下不再崩溃（`format: "vibe"` / `format: "codearts"`）**：真实宿主的上下文是 Cordis 代理，读取未声明（未 inject）的属性本身即抛 `cannot get property "stat" without inject`。这两个来源在判断「目录本身是否是一个会话」时用了探测式写法——先读 `ctx.stat` 是否存在再决定走哪条分支，因此在真实宿主下只要把目录作为 `path`（Vibe 的会话目录、CodeArts 的数据根或启动桶目录）就必崩，只有直传单个转录文件才能导入。测试用的假宿主是普通对象，读不到的属性只回 undefined，所以这条崩溃一直没被现有单测发现。现在把该判据改成只接受注入的「取 stat」函数（与本仓库 grokbuild 来源同款），工具面与目录扫描各自注入 `ctx.fs` 或宿主 `stat`，判据本身不再读取宿主的任何未声明属性。目录目标恢复可用，用户数据与幂等键不变。
+
+<h3 id="en-unreleased">Bug Fixes</h3>
+
+- **Directory import for Mistral Vibe and CodeArts no longer crashes on the real host (`format: "vibe"` / `format: "codearts"`)**: on the real host the context is a Cordis proxy that throws `cannot get property "stat" without inject` the moment an undeclared (non-injected) property is read. Both sources decided "is this directory itself a session?" with a probing pattern — read whether `ctx.stat` exists, then pick a branch — so on the real host any directory `path` (a Vibe session directory, a CodeArts data root or launch-bucket directory) always crashed, and only a single transcript file passed directly could be imported. The fake test host is a plain object where a missing property just returns undefined, so existing unit tests never surfaced the crash. The predicate now accepts only an injected "get stat" function (the same shape this repo already uses for grokbuild); the tool surface and the directory walk each inject `ctx.fs` or the host `stat`, and the predicate itself no longer reads any undeclared host property. Directory targets work again; user data and idempotency keys are unchanged.
+
 ## [0.27.3] - 2026-12-27
 
 [中文](#cn-0.27.3) | [English](#en-0.27.3)
