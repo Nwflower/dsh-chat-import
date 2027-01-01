@@ -84,7 +84,29 @@ export function logFile(entries) {
   }
   const batch = Buffer.concat(parts)
   const header = Buffer.alloc(7)
+  // 帧头 CRC：masked = ((crc >> 15) | (crc << 17)) + 0xa282ead8（覆盖 type 字节 + 载荷）。
+  // 夹具原先写 0（每个夹具帧都会被真实读取器记为 badFrames），现按 LevelDB 的掩码算法写对。
+  const crcInput = Buffer.concat([Buffer.from([1]), batch])
+  const crc = crc32c(crcInput)
+  const masked = ((((crc >>> 15) | (crc << 17)) >>> 0) + 0xa282ead8) >>> 0
+  header.writeUInt32LE(masked, 0)
   header.writeUInt16LE(batch.length, 4)
   header[6] = 1
   return Buffer.concat([header, batch])
+}
+
+const FIXTURE_CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0x82f63b78 ^ (c >>> 1) : c >>> 1
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32c(buf) {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) c = FIXTURE_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
 }

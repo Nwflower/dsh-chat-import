@@ -116,7 +116,7 @@ export type LocalJsonlFormat =
 export type ChatFormat =
   | 'claude' | 'codex' | 'chatgpt' | 'cursor' | 'gemini' | 'antigravity' | 'reasonix' | 'opencode' | 'opencowork'
   | 'mimocode' | 'kilocode' | 'teleagent' | 'zcode' | 'grokbuild' | 'openclaw' | 'jcode' | 'hermes' | 'pi' | 'omp'
-  | 'kimi' | 'qoder' | 'workbuddy' | 'codebuddy' | 'qwen' | 'trae' | 'trae-cn' | 'doubao' | 'vibe' | 'codearts' | 'cherrystudio' | 'continue' | 'cline' | 'goose'
+  | 'kimi' | 'qoder' | 'workbuddy' | 'codebuddy' | 'qwen' | 'trae' | 'trae-cn' | 'doubao' | 'today' | 'vibe' | 'codearts' | 'cherrystudio' | 'continue' | 'cline' | 'goose'
   | 'zed' | 'crush' | 'dsh' | 'dsh4' | 'local-jsonl' | 'copilot-vscode' | 'copilot-cli'
 
 /** import_chat 参数：公共导入参数（ImportOptions）+ 源格式 + 源专属参数。 */
@@ -127,7 +127,7 @@ export interface ImportChatOptions extends ImportOptions {
   compacted?: boolean
   /** 仅 chatgpt：'main'（默认）只重建主线程；'all' 枚举全部分支会话。 */
   branch?: 'main' | 'all'
-  /** 仅一库多会话来源（opencode / opencowork / mimocode / kilocode / teleagent / trae / trae-cn / doubao / zcode / goose / zed / crush）：只导入指定源会话 id（缺省导入全部）。 */
+  /** 仅一库多会话来源（opencode / opencowork / mimocode / kilocode / teleagent / trae / trae-cn / doubao / today / zcode / goose / zed / crush）：只导入指定源会话 id（缺省导入全部）。 */
   sessionIds?: string[]
   /** 仅压缩感知来源（claude / cline / codex / continue / copilot-cli / crush / grokbuild / kimi / mimocode / kilocode / opencode / pi / omp / qoder / teleagent / zcode / zed）：true 时导入全量历史并**不发**压缩检查点（模型看到全量）；默认 false 尊重压缩（日志保全量、模型只见摘要 + 压缩点之后）。omp 另受该开关影响：false 时按 reset_boundary（/clear）切掉清空点之前的内容。该开关进参数指纹，换值须重导。名单与 `import_chat` 的描述串同源（由 spec.fullHistory 派生）。 */
   fullHistory?: boolean
@@ -275,6 +275,24 @@ export interface ImportReport extends DecisionReport {
   /** Cherry Studio 流式快照折叠丢弃的记录条数与内容载荷总字符数（>0 才占键）。 */
   collapsedSnapshots?: number
   collapsedChars?: number
+  /** AutoClaw neutral-session 物化投影折叠的记录条数与正文总字符数（reasoning / tool_call / answer 与 assistant 逐字重复，>0 才占键）。 */
+  collapsedProjections?: number
+  collapsedProjectionChars?: number
+  /** Today：源侧更早的历史分段未缓存在本地（messageSegments.hasMoreOlder）的段数（>0 才占键）。 */
+  olderUncachedSegments?: number
+  /** OfficeAce：缺 turn.started 前置、补空轮承载的内容片段数（>0 才占键）。 */
+  missingTurnStarts?: number
+  /** OfficeAce：未正常收尾（标 aborted）的轮次数（>0 才占键）。 */
+  nonCompletedTurns?: number
+  /** Qwen 二代（agents.db 的 UIMessage parts）：认不出的 part 数（>0 才占键）。 */
+  unknownParts?: number
+  /** Qwen 二代：parts 解析失败（非 JSON 数组）而被跳过的消息数（>0 才占键）。 */
+  unparsableParts?: number
+  /** Copilot CLI / AutoClaw 等事件流的降级计数（>0 才占键）：认不出的事件类型、未落地的附件、无声明的调用、无调用的结果。 */
+  unknownEvents?: number
+  droppedAttachments?: number
+  unannouncedToolCalls?: number
+  orphanResults?: number
   /**
    * Codex Desktop「导入外部 agent 会话」展平信封的还原计数（任一 > 0 才占键）：
    * calls = 还原的 tool-call 数、results = 配上调用的结果数、
@@ -347,8 +365,17 @@ export interface BatchImportResult {
   results: BatchItemResult[]
 }
 
-/** 预览条目（零副作用）：local-jsonl 额外带三级探测结果。 */
-export interface PreviewEntry {
+/**
+ * 预览条目（零副作用）：local-jsonl 额外带三级探测结果。
+ * 降级计数继承 ImportReport（与落盘结果同表）——预览漏斗透出哪些，这里就声明哪些。
+ */
+export interface PreviewEntry extends Partial<Pick<ImportReport,
+  'missingToolInputs' | 'missingToolOutputs' | 'droppedToolResultBlocks' | 'droppedMalformedOutputs'
+  | 'droppedMalformedArgs' | 'metaMessages' | 'toolUseResultsMerged' | 'backendToolCalls'
+  | 'droppedInjected' | 'resetBoundaries' | 'unknownEvents' | 'droppedAttachments'
+  | 'unannouncedToolCalls' | 'orphanResults' | 'collapsedSnapshots' | 'collapsedChars'
+  | 'collapsedProjections' | 'collapsedProjectionChars' | 'olderUncachedSegments'
+  | 'missingTurnStarts' | 'nonCompletedTurns' | 'unknownParts' | 'unparsableParts'>> {
   title?: string
   cwd?: string
   cwdRemap?: CwdRemapReport
@@ -358,11 +385,6 @@ export interface PreviewEntry {
   toolCalls?: number
   skipped?: number
   skipReason?: string
-  missingToolInputs?: number
-  missingToolOutputs?: number
-  droppedToolResultBlocks?: number
-  collapsedSnapshots?: number
-  collapsedChars?: number
   detectedFormat?: string
   detectedBy?: 'override' | 'marker' | 'path-hint' | 'content'
   bundle?: boolean
@@ -655,7 +677,7 @@ export type ScanFormat =
   | 'claude' | 'codex' | 'cursor' | 'gemini' | 'antigravity' | 'reasonix' | 'opencode' | 'opencowork' | 'mimocode'
   | 'zcode' | 'grokbuild' | 'openclaw' | 'jcode' | 'pi' | 'omp' | 'hermes' | 'kimi' | 'kilocode' | 'qoder'
   | 'chatgpt' | 'workbuddy' | 'codebuddy' | 'qwen' | 'continue' | 'cline' | 'goose' | 'dsh4' | 'zed'
-  | 'crush' | 'teleagent' | 'trae' | 'trae-cn' | 'doubao' | 'vibe' | 'codearts' | 'dsh' | 'copilot-vscode' | 'copilot-cli' | 'cherrystudio'
+  | 'crush' | 'teleagent' | 'trae' | 'trae-cn' | 'doubao' | 'today' | 'vibe' | 'codearts' | 'dsh' | 'copilot-vscode' | 'copilot-cli' | 'cherrystudio'
 
 export type ImportStatusLabel = 'imported' | 'partial' | 'not-imported' | 'archived'
 
