@@ -121,6 +121,8 @@ VS Code 未保存的工具参数及结果分别通过 `missingToolInputs`、`mis
 
   豆包与 Today 只在本地缓存每段对话最近的一部分，所以按时间而不是轮数判断：只续写比上次最后一轮更新的轮，已被清出缓存的旧轮仍留在 DSH 会话里。如果缓存里补回了更早的轮（你在应用里往上翻过），它们插不进已有会话，结果用 `olderTurnsSkipped` 上报数量；需要完整副本请用 `force: true`。
 
+  Today 缓存把**已导入的轮**原地改写时（回复从 `in_progress` 变 `completed`，或同一 id 改了正文），返回 `already-imported` + `changedInPlace: true` 且不写盘：日志是 append-only 的，重放该轮会把同一个提问写成两份（要按最新源重建请用显式 `replace: true` / `force: true`）。只改同步时间戳、不动正文的变化按「源没变」跳过；已导入轮内后到的新消息只追加新增部分（不造空提问轮、不虚增轮数），末尾新开一轮则照常追加；已经聊过的会话仍按上一条另建副本。
+
 ```
 import_chat({ format: "claude", path: "C:\Users\<you>\.claude\projects\<slug>\<sessionId>.jsonl" })
 // 未变化 → "already-imported" · 增长且未续聊 → "appended"（只追加新轮次）

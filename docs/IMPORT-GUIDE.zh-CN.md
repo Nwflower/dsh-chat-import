@@ -131,8 +131,9 @@
 - **源增长了，DSH 侧会话没被续聊** —— 新轮次增量续写到已有会话。
 - **源增长了，DSH 侧会话已被续聊** —— 另铸一份副本，旧会话收进 `record.copies`，绝不追加进你的对话。
 - **`force: true`** —— 恒另建副本。
+- **本地缓存改写了已导入的轮**（`today`）—— 上次导入的那一轮，回复从 `in_progress` 变成 `completed`，或同一 id 的消息改了正文。日志是 append-only 的，改不了已写轮；再追加一遍又会把提问写成两份，所以按 D29 口径返回 `already-imported` + `changedInPlace: true` 且不写盘（要按最新源重建请用显式 `replace: true` / `force: true`）。只改同步时间戳 `updatedAt`、不动任何正文的变化按「源没变」跳过；已导入轮内后到的新消息（新的 assistant 步骤）只追加新增部分，不造空提问轮也不虚增轮数；末尾新开一轮则照常追加。如果你已经在 DSH 里聊过这条会话，则按上一条的副本规则处理。
 
-会话日志是 append-only 的：导入只做 `create` + `append`，不改写历史。
+会话日志是 append-only 的：导入只做 `create` + `append`，只有上面说的旧形状修复这一种「重建」例外，且只针对本插件自己写出的会话（即面板的「刷新已导入」）；它不会动你在 DSH 里续聊过的会话。
 
 ## Codex 压缩 rollout
 

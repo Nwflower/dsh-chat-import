@@ -141,10 +141,11 @@ Importing the same source twice is idempotent by design:
 - **Source grew, DSH session already chatted in** → a new copy is minted instead; the old session is recorded in `record.copies` and never appended to. Your own conversation is never rewritten.
 - **`force: true`** → always a fresh copy.
 - **Legacy session written by an older plugin version** (missing protected system head, or title references that were not remapped — the host refuses to reopen such logs) → a plain re-import repairs it automatically. The stored log is checked once: a pure mirror (nobody chatted in it) is rebuilt under the same id (`status: "replaced"`, `repaired: "legacy-shape"`); anything else gets a clean copy while the old session is kept in `record.copies`. A log that cannot be read back is never destroyed — it always gets the copy treatment. Healthy legacy logs receive a shape stamp, so later re-imports skip as usual.
+- **A cached source rewrote a turn that was already imported** (`today`) → the reply of the last imported turn went from `in_progress` to `completed`, or a same-id message changed its body. Because the log is append-only, that turn cannot be edited in place and replaying it would duplicate the question: the result is `already-imported` with `changedInPlace: true` and nothing is written (explicit `replace: true` / `force: true` rebuilds from the latest source under the same id / a new copy). A change that touches no content (only the sync timestamp `updatedAt`) is skipped as unchanged. Newly arrived messages inside an already imported turn (an extra assistant step) append only the new part — no empty prompt turn and no extra turn count — and a new turn at the end is appended normally. If you already chatted in that DSH session, the copy rule above wins.
 
-Session logs are append-only: imports only `create` + `append`, never rewrite history in place.
-The legacy repair above rebuilds from the source transcript (the same action as the panel's
-"refresh imported"); it never touches a session you have continued in DSH.
+Session logs are append-only: imports only `create` + `append`, with the legacy shape repair above
+as the one in-place rebuild of a session the import itself wrote (the same action as the panel's
+"refresh imported"). It never touches a session you have continued in DSH.
 
 ## Codex compressed rollouts
 

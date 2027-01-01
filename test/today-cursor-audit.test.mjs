@@ -80,6 +80,9 @@ function setupWindow(messages, { injectPersistence = null } = {}) {
   const assistantTexts = () => [...persistence.sessions.values()].map((s) => s.events
     .filter((e) => e.type === 'assistant/message')
     .map((e) => e.data.message.content.map((c) => c.text).join('|')))
+  const promptsOf = (sess) => sess.events
+    .filter((e) => e.type === 'user/message' && e.data.source.kind === 'user')
+    .map((e) => e.data.content[0].text)
   const importsFile = () => join(process.env.DSH_HOME, 'dsh-chat-import', 'imports.json')
   const registry = () => JSON.parse(readFileSync(importsFile(), 'utf8'))
   const sub = (id = SCOPE + '/conv-cursor') => {
@@ -91,7 +94,7 @@ function setupWindow(messages, { injectPersistence = null } = {}) {
     rmSync(root, { recursive: true, force: true })
     rmSync(join(tmpdir(), 'unused'), { force: true })
   }
-  return { root, dir, prevHome, run, prompts, assistantTexts, persistence, registry, sub, cleanup }
+  return { root, dir, prevHome, run, prompts, promptsOf, assistantTexts, persistence, registry, sub, cleanup }
 }
 
 function conv(orders, id = 'conv-cursor') {
@@ -167,6 +170,12 @@ test('C2：三次连续导入（首导 / 增量续写 / 源不变重导）第三
     assertSeqContinuity(persistence.sessions.get('import-conv-cursor').events)
     const secondEvents = [...persistence.sessions.values()][0].events.length
     assert.ok(secondEvents > firstEvents)
+    // 追加后游标里的落盘基线必须跟着走：陈旧时 cursorEntryMatches 的 fromSeq === expected
+    // 恒不成立，每次重扫都要整读整库（慢路径），补回旧轮的 olderTurnsSkipped 也不再上报。
+    const tw2 = s.sub().turnWindow
+    assert.equal(tw2.storedEvents, secondEvents, 'turnWindow.storedEvents = 追加后的实测日志长度')
+    assert.equal(s.sub().storedEvents, secondEvents, '顶层基线同值')
+    assert.equal(tw2.count, 2, 'turnWindow.count = DSH 会话里已写入的轮数')
 
     // 第三次：源完全不变（不改文件、不改 mtime、不改目录 stat）→ registry 短路径
     const third = await s.run()
@@ -183,9 +192,45 @@ test('C2：三次连续导入（首导 / 增量续写 / 源不变重导）第三
   } finally { s.cleanup() }
 })
 
+// ── 2b. 「源未变」短路径：不改源的重导整库都不读 ───────────────────────────────
+
+test('C2b：源完全不动的重导走 multiShortPath（整库不读、日志不读）', async () => {
+  let persistence
+  const s = setupWindow(conv([1]), { injectPersistence: (p) => { persistence = p } })
+  try {
+    assert.equal((await s.run()).imported, 1)
+    // 短路径的判据是「这次连源都不必读」：readFrom / inspect 一次都不该发生。
+    // 反向对照在下面 C2c——源内容变了时同一批读调用必须出现，否则这条否定式断言
+    // 只是「读面根本没被用到」的空断言。
+    const before = persistence.calls.length
+    const again = await s.run()
+    assert.equal(again.total, 1, 'multiShortPath 返回的是批量跳过形态')
+    assert.equal(again.alreadyImported, 1)
+    assert.equal(again.appended, 0)
+    assert.deepEqual(persistence.calls.slice(before).filter((c) => c === 'readFrom' || c === 'inspect'), [],
+      '源未变时不读任何会话日志（multiShortPath 生效）')
+    assert.deepEqual(s.prompts()[0], ['Q1'])
+  } finally { s.cleanup() }
+})
+
+test('C2c：源变化时短路径必须放行（读日志并续写）——C2b 的肯定式差分对照', async () => {
+  let persistence
+  const s = setupWindow(conv([1]), { injectPersistence: (p) => { persistence = p } })
+  try {
+    assert.equal((await s.run()).imported, 1)
+    const before = persistence.calls.length
+    rewriteDb(s.dir, conv([1, 2]), { file: '000002.log' })
+    const grew = await s.run()
+    assert.equal(grew.appended, 1, '源变了就必须离开短路径')
+    assert.ok(persistence.calls.slice(before).includes('readFrom'),
+      '变化路径确实读了目标日志（证明 C2b 里读不到 readFrom 是短路径生效，不是从没读面）')
+    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2'])
+  } finally { s.cleanup() }
+})
+
 // ── 3. tailHash / boundaryTailHash 同口径 + assistant-only 增量归属 ──────────────
 
-test('C3：首次导入与游标续写写出同口径 tailHash/boundaryTailHash；assistant-only 增量不造空提问轮', async () => {
+test('C3：首次导入与游标续写写出同口径 tailHash/boundaryTailHash；assistant-only 增量只追加不造空提问轮', async () => {
   const initial = [msg({ id: 'u1', role: 'user', order: 0, text: 'Q1' })]
   const grown = [...initial, msg({ id: 'a1', role: 'assistant', order: 1, text: 'A1' })]
   const s = setupWindow(initial)
@@ -197,23 +242,29 @@ test('C3：首次导入与游标续写写出同口径 tailHash/boundaryTailHash�
 
     rewriteDb(s.dir, grown)
     const next = await s.run()
+    assert.equal(next.results[0].status, 'appended', '同轮后到的 assistant 是新增消息，走追加')
     assert.equal(next.appended, 1)
     assert.deepEqual(s.prompts()[0], ['Q1'], '增量没有 user 消息 → 并入既有轮，不造空提问轮')
-    assert.deepEqual(s.assistantTexts()[0], ['A1'])
+    assert.deepEqual(s.assistantTexts()[0], ['A1'], '后到的 assistant 确实落盘')
+    assert.equal(s.sub().turns, 1, 'registry 轮数 = 源轮数，不虚增')
+    assert.equal(s.sub().turnWindow.count, 1, '窗口轮数同样不虚增')
     assertSeqContinuity(s.persistence.sessions.get('import-conv-cursor').events)
     const w1 = s.sub().turnWindow
     assert.equal(w1.tailHash, w1.boundaryTailHash, '游标续写两条 hash 仍同口径')
     assert.equal(w1.messages.lastId, 'a1')
+    assert.equal(w1.storedEvents, s.persistence.sessions.get('import-conv-cursor').events.length, '落盘基线跟着游标走')
     assert.equal((await s.run()).alreadyImported, 1, 'hash 口径一致 → 下次幂等')
   } finally { s.cleanup() }
 })
 
-// ── 4. 边界轮改写只重放该轮，不重复追加更早轮 ───────────────────────────────────
+// ── 4. 边界轮原地改写 → changedInPlace（不写盘、提问不重复）───────────────────────
 
-test('C4：边界轮提问被原地改写时只重放该轮，更早的轮不重复追加', async () => {
+test('C4：边界轮提问被原地改写 → changedInPlace 不写盘，提问不重复、轮数不虚增', async () => {
   const s = setupWindow(conv([1, 2]))
   try {
     assert.equal((await s.run()).imported, 1)
+    const beforeEvents = s.persistence.sessions.get('import-conv-cursor').events.length
+    const beforeSub = JSON.stringify(s.sub())
     rewriteDb(s.dir, [
       msg({ id: 'msg_aw_u1', role: 'user', order: 2, text: 'Q1' }),
       msg({ id: 'msg_aw_a1', role: 'assistant', order: 3, text: 'A1' }),
@@ -221,10 +272,122 @@ test('C4：边界轮提问被原地改写时只重放该轮，更早的轮不重
       msg({ id: 'msg_aw_a2', role: 'assistant', order: 5, text: 'A2' }),
     ])
     const next = await s.run()
-    assert.equal(next.appended, 1)
-    assert.equal(next.results[0].appendedTurns, 1)
-    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2', 'Q2-v2'])
+    assert.equal(next.results[0].status, 'already-imported', '既有轮被改写 → 不写盘（重放会把 Q2 写成两份）')
+    assert.equal(next.results[0].changedInPlace, true, '按 D29 报 changedInPlace')
+    assert.equal(next.appended, 0)
+    assert.equal(next.imported, 0)
+    assert.equal(next.results[0].turns, 2, '轮数不变（重放会虚增成 3）')
+    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2'], '提问各一条，且改写后内容不进日志')
+    assert.deepEqual(s.assistantTexts()[0], ['A1', 'A2'])
+    assert.equal(s.persistence.sessions.get('import-conv-cursor').events.length, beforeEvents, 'DSH 日志长度不变')
+    assert.equal(s.persistence.sessions.size, 1, '不另铸副本')
+    assert.equal(JSON.stringify(s.sub()), beforeSub, 'registry 游标不动')
     assertSeqContinuity(s.persistence.sessions.get('import-conv-cursor').events)
+  } finally { s.cleanup() }
+})
+
+// ── 4b. 混合增量：边界轮后到 assistant + 新开一轮 ────────────────────────────
+
+test('C4b：混合增量（边界轮后到 assistant step + 新一轮）不留空提问轮、不虚增轮数', async () => {
+  const s = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await s.run()).imported, 1)
+    const beforeEvents = s.persistence.sessions.get('import-conv-cursor').events.length
+    rewriteDb(s.dir, [
+      ...conv([1, 2]),
+      msg({ id: 'msg_aw_a2b', role: 'assistant', order: 6, text: 'A2b' }),
+      msg({ id: 'msg_aw_u3', role: 'user', order: 7, text: 'Q3' }),
+      msg({ id: 'msg_aw_a3', role: 'assistant', order: 8, text: 'A3' }),
+    ], { file: '000002.log' })
+    const next = await s.run()
+    const sess = s.persistence.sessions.get('import-conv-cursor')
+    assert.equal(next.results[0].status, 'appended')
+    assert.equal(next.appended, 1)
+    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2', 'Q3'], '提问里没有空串（孤儿 assistant 段不被写成空提问轮）')
+    assert.equal(s.prompts()[0].filter((p) => p === '').length, 0)
+    assert.deepEqual(s.assistantTexts()[0], ['A1', 'A2', 'A2b', 'A3'], '后到的 assistant step 与新一轮回复都续写进来了')
+    assert.equal(s.sub().turns, 3, 'registry 轮数 = 源轮数 3（空提问轮路径会算成 4）')
+    assert.equal(s.sub().turnWindow.count, 3)
+    assert.equal(s.sub().turnWindow.storedEvents, sess.events.length, '落盘基线同步')
+    assert.ok(sess.events.length > beforeEvents, '确实追加了事件')
+    assertSeqContinuity(sess.events)
+    // 幂等
+    assert.equal((await s.run()).alreadyImported, 1)
+  } finally { s.cleanup() }
+})
+
+test('C7：用户已在 DSH 续聊后源新增一轮 → 另铸副本（continued-in-dsh），原会话不被写脏', async () => {
+  let persistence
+  const s = setupWindow(conv([1]), { injectPersistence: (p) => { persistence = p } })
+  try {
+    assert.equal((await s.run()).imported, 1)
+    const original = persistence.sessions.get('import-conv-cursor')
+    const baseline = s.sub().turnWindow.storedEvents
+    assert.equal(baseline, original.events.length, '夹具前提：游标基线 = 首导后的实测日志长度')
+    // 用户在 DSH 里自己续聊一条（日志长度超过落盘基线）
+    original.events.push({
+      type: 'user/message', seq: original.events.length, time: Date.now(), surfaceOp: 'append',
+      data: { id: 'u-mine', role: 'user', content: [{ type: 'text', text: 'MINE' }], source: { kind: 'user' } },
+    })
+    const userEvents = original.events.length
+    rewriteDb(s.dir, conv([1, 2]), { file: '000002.log' })
+    const next = await s.run()
+    assert.equal(next.results[0].status, 'imported', '续聊过的会话不能被追加——另铸完整副本')
+    assert.equal(next.imported, 1)
+    assert.equal(next.appended, 0)
+    assert.equal(next.results[0].reimported.reason, 'continued-in-dsh')
+    assert.notEqual(next.results[0].sessionId, 'import-conv-cursor', '副本是新 id')
+    assert.equal(persistence.sessions.size, 2)
+    // 原会话一字未动（否定式断言 + 下面这条肯定式差分：新内容只出现在副本里）
+    assert.equal(persistence.sessions.get('import-conv-cursor').events.length, userEvents, '原会话日志长度不变')
+    assert.deepEqual(s.promptsOf(persistence.sessions.get('import-conv-cursor')), ['Q1', 'MINE'], '原会话仍是用户自己的对话')
+    const copy = next.results[0].sessionId
+    assert.deepEqual(s.promptsOf(persistence.sessions.get(copy)), ['Q1', 'Q2'], '源的新内容进的是副本')
+  } finally { s.cleanup() }
+})
+
+test('C8：DSH 日志被截短（长度 < 落盘基线）→ 跳过并上报 storedShrunk，日志不再被写', async () => {
+  let persistence
+  const s = setupWindow(conv([1, 2]), { injectPersistence: (p) => { persistence = p } })
+  try {
+    assert.equal((await s.run()).imported, 1)
+    const sess = persistence.sessions.get('import-conv-cursor')
+    const baseline = s.sub().turnWindow.storedEvents
+    // 外部把日志截短（丢掉末轮收尾几条）
+    sess.events.splice(sess.events.length - 3, 3)
+    const truncated = sess.events.length
+    assert.ok(truncated < baseline, '夹具前提：日志确实比基线短')
+    rewriteDb(s.dir, conv([1, 2, 3]), { file: '000002.log' })
+    const next = await s.run()
+    assert.equal(next.results[0].status, 'already-imported')
+    assert.equal(next.results[0].storedShrunk, true, '截短要如实上报（共用状态机同口径）')
+    assert.equal(next.appended, 0)
+    assert.equal(next.imported, 0)
+    // 肯定式差分：截短后的日志内容确实是残缺的原样，且新轮 Q3 没被接上去
+    assert.equal(persistence.sessions.get('import-conv-cursor').events.length, truncated, '日志长度停在截短值')
+    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2'])
+    assert.equal(s.prompts()[0].includes('Q3'), false)
+    assert.equal(persistence.sessions.size, 1, '既不追加也不另铸副本')
+  } finally { s.cleanup() }
+})
+
+// ── 4d. 追加后补回更早的轮：olderTurnsSkipped 仍如实上报（游标基线不陈旧）──────
+
+test('C9：appended 之后再补回更早一轮 → olderTurnsSkipped 仍上报', async () => {
+  const s = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await s.run()).imported, 1)
+    rewriteDb(s.dir, conv([1, 2, 3]), { file: '000002.log' })
+    assert.equal((await s.run()).results[0].status, 'appended')
+    rewriteDb(s.dir, [
+      msg({ id: 'msg_aw_u0', role: 'user', order: 0, text: 'Q0' }),
+      msg({ id: 'msg_aw_a0', role: 'assistant', order: 1, text: 'A0' }),
+      ...conv([1, 2, 3]),
+    ], { file: '000003.log' })
+    const back = await s.run()
+    assert.equal(back.results[0].status, 'already-imported')
+    assert.equal(back.results[0].olderTurnsSkipped, 1, '补回的旧轮数要报得出来（游标 storedEvents 陈旧时这里会静默丢字段）')
+    assert.deepEqual(s.prompts()[0], ['Q1', 'Q2', 'Q3'])
   } finally { s.cleanup() }
 })
 

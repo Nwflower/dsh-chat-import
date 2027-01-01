@@ -175,7 +175,13 @@ function setupWindow(messages, { segments = [] } = {}) {
     .filter((e) => e.type === 'assistant/message')
     .map((e) => e.data.message.content.map((c) => c.text).join('|')))
   const importsFile = () => join(process.env.DSH_HOME, 'dsh-chat-import', 'imports.json')
-  return { root, dir, prevHome, run, prompts, assistantTexts, persistence, importsFile }
+  const subOf = (conversationId) => {
+    const data = JSON.parse(readFileSync(importsFile(), 'utf8'))
+    const entry = Object.values(data.imports)[0]
+    return entry && entry.sessions && entry.sessions['https://api.example.test|acct-A/' + conversationId]
+  }
+  const sessionsOf = (store) => [...store.sessions.keys()]
+  return { root, dir, prevHome, run, prompts, assistantTexts, persistence, importsFile, subOf, sessionsOf }
 }
 
 function conv(orders, id = 'conv-win') {
@@ -185,17 +191,24 @@ function conv(orders, id = 'conv-win') {
   ])
 }
 
-test('A1：用户消息先导入，assistant 回复后出现（同轮内补全）', async () => {
+test('A1：用户消息先导入，assistant 回复后出现（同轮内补全）→ 追加进既有轮，不造空提问轮', async () => {
   const initial = [msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' })]
-  const { root, dir, prevHome, run, prompts, assistantTexts, persistence } = setupWindow(initial)
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(initial)
   try {
     assert.equal((await run()).imported, 1)
     assert.deepEqual(prompts(), [['Q1']])
     assert.deepEqual(assistantTexts(), [[]])
+    const firstEvents = persistence.sessions.get('import-conv-win').events.length
     rewriteDb(dir, [...initial, msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1' })])
     const next = await run()
-    assert.equal(next.appended, 1, '同轮后到的 assistant 不能永久漏导')
-    assert.deepEqual(assistantTexts(), [['A1']])
+    // 轮内新增 assistant 消息（身份不在已导入集合里）：只追加新增部分，不写重复提问、
+    // 不造空提问轮，也不计新轮；后到的回复必须进来（不能永久漏导）。
+    assert.equal(next.results[0].status, 'appended', '同轮后到的 assistant 走增量追加')
+    assert.equal(next.appended, 1)
+    assert.deepEqual(prompts(), [['Q1']], '提问仍只有一条，没有被复制成第二轮或空提问轮')
+    assert.deepEqual(assistantTexts(), [['A1']], '后到的回复内容确实写进会话')
+    assert.equal(subOf('conv-win').turns, 1, 'registry 轮数 = 源轮数，不虚增')
+    assert.equal(persistence.sessions.get('import-conv-win').events.length > firstEvents, true, '确实追加了事件')
     assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
   } finally {
     process.env.DSH_HOME = prevHome
@@ -203,56 +216,79 @@ test('A1：用户消息先导入，assistant 回复后出现（同轮内补全�
   }
 })
 
-test('A2：assistant 从 in_progress 变为 completed（同 id、同事件数、同 createdAt）', async () => {
+test('A2：assistant 从 in_progress 变为 completed（同 id、同事件数、同 createdAt）→ 报 changedInPlace，不写盘', async () => {
   const inProgress = msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, state: 'in_progress', text: '部分回答' })
   const completed = msg({
     id: inProgress.id, conversationId: inProgress.conversationId, role: 'assistant', order: 1,
     state: 'completed', text: '完整回答',
   })
   const initial = [msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' }), inProgress]
-  const { root, dir, prevHome, run, assistantTexts, persistence } = setupWindow(initial)
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(initial)
   try {
     assert.equal((await run()).imported, 1)
     assert.deepEqual(assistantTexts(), [['部分回答']])
+    const beforeEvents = persistence.sessions.get('import-conv-win').events.length
     rewriteDb(dir, [initial[0], completed])
     const next = await run()
-    assert.equal(next.appended, 1, 'in_progress → completed 的正文更新必须续写，不能因同事件数被跳过')
-    assert.deepEqual(assistantTexts()[0].slice(-1), ['完整回答'])
-    assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
+    // append-only 日志改不了已写轮：按 D29「同一轮内的改写仍只能报 changedInPlace」，
+    // 不写盘、不替换、不另铸副本（用户要最新内容用显式 replace:true / force:true）。
+    assert.equal(next.results[0].status, 'already-imported')
+    assert.equal(next.results[0].changedInPlace, true, '既有轮原地改写按唯一口径报 changedInPlace')
+    assert.equal(next.appended, 0)
+    assert.equal(next.imported, 0)
+    assert.equal(next.results[0].replaced, undefined)
+    assert.deepEqual(prompts(), [['Q1']], '提问不重复')
+    assert.deepEqual(assistantTexts(), [['部分回答']], '已写日志未被改写')
+    assert.equal(persistence.sessions.get('import-conv-win').events.length, beforeEvents, 'DSH 日志长度不变')
+    assert.equal(subOf('conv-win').turns, 1)
+    assert.equal(persistence.sessions.size, 1, '不另铸副本')
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('A3：同一消息 id 收到更新内容（事件数不变）', async () => {
+test('A3：同一消息 id 收到更新内容（事件数不变）→ 报 changedInPlace，不写盘', async () => {
   const u1 = msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1-v1' })
   const a1 = msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1' })
-  const { root, dir, prevHome, run, prompts } = setupWindow([u1, a1])
+  const { root, dir, prevHome, run, prompts, persistence, subOf } = setupWindow([u1, a1])
   try {
     assert.equal((await run()).imported, 1)
+    const beforeEvents = persistence.sessions.get('import-conv-win').events.length
     rewriteDb(dir, [msg({ id: u1.id, conversationId: u1.conversationId, role: 'user', order: 0, text: 'Q1-v2' }), a1])
     const next = await run()
-    assert.equal(next.appended, 1, '相同轮数/相同事件数的正文改写不能静默丢失')
-    assert.ok(prompts()[0].includes('Q1-v2'))
+    assert.equal(next.results[0].status, 'already-imported')
+    assert.equal(next.results[0].changedInPlace, true, '同 id 正文改写不能静默丢失，也不能重放成两条提问')
+    assert.equal(next.appended, 0)
+    assert.deepEqual(prompts()[0], ['Q1-v1'], '提问只有一份、保持已写内容')
+    assert.equal(persistence.sessions.get('import-conv-win').events.length, beforeEvents, '日志长度不变')
+    assert.equal(subOf('conv-win').turns, 1)
+    assert.equal(persistence.sessions.size, 1)
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('A4：一轮收到多个 assistant step（后续 assistant 消息追加，轮时间不变）', async () => {
+test('A4：一轮收到多个 assistant step（后续 assistant 消息追加，轮时间不变）→ 只追加新增 step，不计新轮', async () => {
   const initial = [
     msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 0, text: 'Q1' }),
     msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 1, text: 'A1-step1' }),
   ]
-  const { root, dir, prevHome, run, assistantTexts } = setupWindow(initial)
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(initial)
   try {
     assert.equal((await run()).imported, 1)
+    const beforeEvents = persistence.sessions.get('import-conv-win').events.length
     rewriteDb(dir, [...initial, msg({ id: 'msg_aw_a2', conversationId: 'conv-win', role: 'assistant', order: 2, text: 'A1-step2' })])
     const next = await run()
-    assert.equal(next.appended, 1, '同轮新增 assistant step 不能永久漏导')
-    assert.deepEqual(assistantTexts()[0], ['A1-step1', 'A1-step2'])
+    assert.equal(next.results[0].status, 'appended', '同轮新增 assistant step 是新增消息，追加即可')
+    assert.equal(next.appended, 1)
+    assert.deepEqual(prompts()[0], ['Q1'], '不产出空提问轮')
+    assert.deepEqual(assistantTexts()[0], ['A1-step1', 'A1-step2'], '两步内容都在同一轮里')
+    assert.equal(subOf('conv-win').turns, 1, 'registry 轮数 = 源轮数')
+    assert.equal(subOf('conv-win').turnWindow.count, 1, '窗口轮数不虚增')
+    assert.equal(persistence.sessions.get('import-conv-win').events.length > beforeEvents, true)
+    assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
@@ -306,12 +342,14 @@ test('B1：多个轮共享同一时间戳，且撞在上一窗口边界 → 稳�
   }
 })
 
-test('B3：改写边界轮只重放该轮——更早的轮不重复追加', async () => {
-  const { root, dir, prevHome, run, prompts } = setupWindow(conv([1, 2]))
+test('B3：边界轮提问被原地改写 → 报 changedInPlace，不写盘、提问不重复', async () => {
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(conv([1, 2]))
   try {
     assert.equal((await run()).imported, 1)
     assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2'])
-    // 第二轮的提问被原地改写（同 id、同事件数）：只有该轮需要重放
+    const beforeEvents = persistence.sessions.get('import-conv-win').events.length
+    const beforeSub = JSON.stringify(subOf('conv-win'))
+    // 第二轮的提问被原地改写（同 id、同事件数）
     rewriteDb(dir, [
       msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 2, text: 'Q1' }),
       msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 3, text: 'A1' }),
@@ -319,9 +357,73 @@ test('B3：改写边界轮只重放该轮——更早的轮不重复追加', asy
       msg({ id: 'msg_aw_a2', conversationId: 'conv-win', role: 'assistant', order: 5, text: 'A2' }),
     ])
     const next = await run()
-    assert.equal(next.appended, 1)
-    assert.equal(next.results[0].appendedTurns, 1, '只重放被改写的边界轮，更早的轮不重复追加')
-    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2', 'Q2-v2'])
+    assert.equal(next.results[0].status, 'already-imported', '既有轮被改写 → 不写盘、不另铸副本')
+    assert.equal(next.results[0].changedInPlace, true, '按 D29 报 changedInPlace')
+    assert.equal(next.appended, 0)
+    assert.equal(next.imported, 0)
+    assert.equal(next.results[0].turns, 2, '轮数不变（重放会虚增成 3）')
+    assert.deepEqual(prompts()[0].filter(Boolean), ['Q1', 'Q2'], '提问各一条，没有被复制')
+    assert.deepEqual(assistantTexts()[0], ['A1', 'A2'])
+    assert.equal(persistence.sessions.get('import-conv-win').events.length, beforeEvents, 'DSH 日志长度不变')
+    assert.equal(persistence.sessions.size, 1)
+    assert.equal(JSON.stringify(subOf('conv-win')), beforeSub, 'registry 游标不动')
+    assertSeqContinuity(persistence.sessions.get('import-conv-win').events)
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('B5：只有 updatedAt 变化（同步时间戳）→ 幂等跳过，不写盘也不报 changedInPlace', async () => {
+  // 真实库里 updatedAt ≠ createdAt 是常态（流式快照每次落盘都会刷新它），它不改变任何
+  // 模型可见内容。把它计入内容签名会让每次重扫都误判「边界轮被改写」。
+  const same = (m) => ({ ...m, updatedAt: iso(m.segmentOrder + 500) })
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await run()).imported, 1)
+    const before = JSON.stringify(subOf('conv-win'))
+    const firstEvents = persistence.sessions.get('import-conv-win').events.length
+    rewriteDb(dir, conv([1, 2]).map(same), { file: '000002.log' })
+    const next = await run()
+    assert.equal(next.results[0].status, 'already-imported', '正文/状态/顺序全同，仅 updatedAt 变 → 不落盘')
+    assert.equal(next.results[0].changedInPlace, undefined, '纯同步时间戳变化不算内容改写')
+    assert.equal(next.appended, 0)
+    assert.equal(next.imported, 0)
+    assert.deepEqual(prompts()[0], ['Q1', 'Q2'], '提问没有被复制')
+    assert.deepEqual(assistantTexts()[0], ['A1', 'A2'])
+    assert.equal(persistence.sessions.get('import-conv-win').events.length, firstEvents, '日志长度不变')
+    assert.equal(JSON.stringify(subOf('conv-win')), before, 'registry 游标未被动过')
+  } finally {
+    process.env.DSH_HOME = prevHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('B6：同一轮连续两次原地改写 → 均报 changedInPlace，提问副本数恒为 1、日志长度不变', async () => {
+  const { root, dir, prevHome, run, prompts, assistantTexts, persistence, subOf } = setupWindow(conv([1, 2]))
+  try {
+    assert.equal((await run()).imported, 1)
+    const firstEvents = persistence.sessions.get('import-conv-win').events.length
+    const edit = (v) => [
+      msg({ id: 'msg_aw_u1', conversationId: 'conv-win', role: 'user', order: 2, text: 'Q1' }),
+      msg({ id: 'msg_aw_a1', conversationId: 'conv-win', role: 'assistant', order: 3, text: 'A1' }),
+      msg({ id: 'msg_aw_u2', conversationId: 'conv-win', role: 'user', order: 4, text: 'Q2' }),
+      msg({ id: 'msg_aw_a2', conversationId: 'conv-win', role: 'assistant', order: 5, text: 'A2-' + v }),
+    ]
+    rewriteDb(dir, edit('v2'), { file: '000002.log' })
+    const r2 = await run()
+    assert.equal(r2.results[0].status, 'already-imported')
+    assert.equal(r2.results[0].changedInPlace, true)
+    rewriteDb(dir, edit('v3'), { file: '000003.log' })
+    const r3 = await run()
+    assert.equal(r3.results[0].status, 'already-imported')
+    assert.equal(r3.results[0].changedInPlace, true)
+    const sess = persistence.sessions.get('import-conv-win')
+    assert.equal(prompts()[0].filter((p) => p === 'Q2').length, 1, '两次改写后 Q2 仍只有一条')
+    assert.deepEqual(assistantTexts()[0], ['A1', 'A2'], '已写回答未被改写或复制')
+    assert.equal(sess.events.length, firstEvents, '两次改写都不写盘')
+    assert.equal(subOf('conv-win').turns, 2, '轮数不随改写次数累积')
+    assert.equal(sess.events.every((e, i) => e.seq === i), true, '日志 seq 连续')
   } finally {
     process.env.DSH_HOME = prevHome
     rmSync(root, { recursive: true, force: true })
