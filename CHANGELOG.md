@@ -2,6 +2,22 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">问题修复</h3>
+
+- **Qwen Work（千问办公）适配 2.9.x 的 SQLite 会话存储（`format: "qwen"`，不新增格式）**：2.9.1 升级把会话从 `~/.qwenworkcn/projects/<slug>/<uuid>.jsonl`（Claude 同构转写）迁进 `%APPDATA%/QwenWorkCN/data/agents.db`（WAL）——`chats` / `sub_chats` / `messages` 三表，`messages.parts` 是 AI SDK v5 UIMessage（text / data-image / artifact / `tool-<name>`，调用与结果同块，思考在 `tool-Thinking.input.text`）。发现层双代根并列（学 workbuddy 两代根），二代经 `host.readSessions('qwen', agents.db)` 取轻量摘要并把 `sub_chats.session_id` 清单（`runtimeIds`）透传，发现时过滤已迁移进库的一代同段对话（否则 3 条会话会重复列出）；二代摘要「有正文」的判定与导入解析同角色口径（只数 user/assistant 行），只有系统行的 chat 既不进面板、也不会用其 session_id 误吞对应的一代转写；导入按扩展名分派 `.db → 恒批量（sessionIds / qwen:// 短链 / WAL 指纹 / 预览）`、`.jsonl → 原一代路径零改动`。本机实测：一代 3 slug / 3 jsonl 仍全部可导，二代 **14 个有正文会话 / 28 条消息 / 91 对工具调用与结果 / 67 段思考 → 14 轮 / 308 事件，0 失败、重导幂等 14 alreadyImported**（修复前二代 14 条全部发现不到）。README 显示名由「Qwen」改为「Qwen Work」并改链 qwenwork.cn，消除与 Qwen Code（qwen-code CLI）的混淆。
+
+- **Qwen Work 二代默认库根在 Linux 上回到 XDG 优先**：此前 POSIX 分支把 `APPDATA` 排在 `XDG_CONFIG_HOME` 之前（为测试隔离数据根开的口子进了产品默认取值顺序），带 `APPDATA` 的 Wine / 兼容层环境会去一个不存在的根下找库，会话发现静默列不出任何条目，用户显式设置的 `XDG_CONFIG_HOME` 反而被忽略。现在 `APPDATA` 只在 Windows 分支求值，Linux 默认根仍是 `$XDG_CONFIG_HOME` 或 `~/.config`；测试 / 隔离数据根改用专用变量 `QWENWORK_APPDATA`（只认绝对路径，仅 Linux 等 XDG 分支生效，Windows 与 macOS 上都不求值）。Windows 与 macOS 的默认根逐字不变。
+
+<h3 id="en-unreleased">Bug Fixes</h3>
+
+- **Qwen Work adapted to the 2.9.x SQLite session store (`format: "qwen"`, no new format)**: the 2.9.1 upgrade moved sessions from `~/.qwenworkcn/projects/<slug>/<uuid>.jsonl` (Claude-shaped transcripts) into `%APPDATA%/QwenWorkCN/data/agents.db` (WAL) — `chats` / `sub_chats` / `messages`, where `messages.parts` are AI SDK v5 UIMessages (text / data-image / artifact / `tool-<name>`; call and result share one block, reasoning sits in `tool-Thinking.input.text`). Discovery now scans both data generations (like WorkBuddy's two roots); the second generation reads lightweight summaries through `host.readSessions('qwen', agents.db)` and passes the `sub_chats.session_id` list (`runtimeIds`) so the discovery layer filters out first-generation transcripts already migrated into the database (three sessions would otherwise be listed twice); the second-generation summary's "has content" check now uses the importer's role filter (user/assistant rows only), so a chat holding only system rows is neither listed in the panel nor allowed to suppress its first-generation twin via its session_id. Import dispatches by extension: `.db → always-batch (sessionIds / qwen:// short link / WAL fingerprint / preview)`, `.jsonl → the untouched first-generation path`. Measured on this machine: all 3 first-generation slugs still import; the second generation yields **14 sessions with content / 28 messages / 91 paired tool calls and results / 67 reasoning blocks → 14 turns / 308 events, 0 failures, re-import reports 14 `alreadyImported`** (before the fix none of the 14 were discoverable). The README label changed from "Qwen" to "Qwen Work" (linking qwenwork.cn) to stop conflating it with Qwen Code.
+
+- **Qwen Work's second-generation default database root is back to XDG-first on Linux**: the POSIX branch used to rank `APPDATA` above `XDG_CONFIG_HOME` (a test-isolation hook that leaked into product defaults), so Wine / compat environments that carry `APPDATA` looked for the store under a root that does not exist — discovery silently listed no sessions and an explicit `XDG_CONFIG_HOME` was ignored. `APPDATA` is now evaluated only in the Windows branch; the Linux default root stays `$XDG_CONFIG_HOME` or `~/.config`. Test / isolated data roots move to a dedicated `QWENWORK_APPDATA` variable (absolute paths only, evaluated in the Linux / XDG branch and ignored on both Windows and macOS). The Windows and macOS default roots are unchanged word for word.
+
 ## [0.27.3] - 2026-12-27
 
 [中文](#cn-0.27.3) | [English](#en-0.27.3)
