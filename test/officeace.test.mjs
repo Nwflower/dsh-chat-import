@@ -670,9 +670,15 @@ test('officeaceThreadDirOf / officeaceIsSessionDir: 分片文件归一到线程�
     'root/conversation-events/' + DIRHASH)
   assert.equal(officeaceThreadDirOf('root/conversation-events/' + DIRHASH),
     'root/conversation-events/' + DIRHASH)
-  const fake = { stat: async (p) => (p.endsWith('thread.json') ? { type: 'file' } : null) }
+  const fake = {
+    fs: {
+      processPath: (d) => d,
+      resolve: async (p) => p,
+      stat: async (p) => (p.endsWith('thread.json') ? { type: 'file' } : null),
+    },
+  }
   assert.equal(await officeaceIsSessionDir(fake, 'a/b/' + DIRHASH), true)
-  assert.equal(await officeaceIsSessionDir({ stat: async () => null }, 'a/b/c'), false)
+  assert.equal(await officeaceIsSessionDir({ fs: { processPath: (d) => d, resolve: async (p) => p, stat: async () => null } }, 'a/b/c'), false)
 })
 
 test('officeaceRoots: 默认根 = base 下三候选（conversation-events / data / runtime/data）；OFFICE_CLAW_DATA_DIR 换 base', () => {
