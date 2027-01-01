@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-chat-import` are documented here, newest first.
 
+## [Unreleased]
+
+[中文](#cn-unreleased) | [English](#en-unreleased)
+
+<h3 id="cn-unreleased">新增功能</h3>
+
+- **新增 OfficeAce 会话导入（`format: "officeace"`）**：读取 OfficeAce（OfficeClaw）的会话日志 `conversation-events/<sha256(threadId)>/thread.json` + `<lo>-<hi>.json` 事件分片（JSON 数组的 `conversation.event` 记录），以及同级 `storage.sqlite` 里的线程元数据（标题 / cwd / 创建时间 / 模型）。用户提问、流式正文与思考增量、工具入参与**完整**工具结果都从事件日志重建（SQLite 物化视图把工具结果截断到 221 字符，事件日志才是全量）；缺结果补空、孤儿/重复结果计数。事件按 seq **与** eventId 独立去重（任一非空标识已见即算重复，seq=0 不占 seq 判重）；坏分片混入的**别线程**或**不同 protocolVersion** 事件不折叠进本会话，跳过并计入 `skipped`；`tool_result` 的失败除 `isError`/`error` 外还认 `status` 失败词表（error/failed/cancelled/refused/denied）。无 `turn.finished` 就遇到下一轮头或文件末尾的轮次标为 `aborted` 并通过 `truncatedTurns` 上报（与显式 `status≠completed` 的 `nonCompletedTurns` 分开）；声明了 `tool_call` 却没收到 `tool_result` 的调用通过 `missingToolOutputs` 上报（宿主仍补空结果保证配对）；每条 `done` 的 `metadata.model` / `usage` 归属本段 step，会话级模型取首个事件声明而非最后一个。默认数据根对基准目录（`OFFICE_CLAW_DATA_DIR` 的绝对值，缺省 `~/.office-claw`）并列给出三种候选布局——`<base>/conversation-events`、`<base>/data/conversation-events`、`<base>/runtime/data/conversation-events`（qoder 双根同款，不存在的候选自动跳过）；便携安装若把 `OFFICE_CLAW_DATA_DIR` 直接指向其 `data` 根也能命中，否则以显式 `path` 指定；支持线程目录、分片文件与整个数据根三种目标。该存储无压缩记录，不声明 `fullHistory`。
+
+<h3 id="en-unreleased">New Features</h3>
+
+- **OfficeAce session import (`format: "officeace"`)**: reads OfficeAce's (OfficeClaw) conversation journal — `conversation-events/<sha256(threadId)>/thread.json` plus `<lo>-<hi>.json` event shards (a JSON array of `conversation.event` records) — and the thread metadata in the sibling `storage.sqlite` (title, cwd, createdAt, model). User prompts, streamed text and reasoning deltas, tool inputs and **full** tool results are rebuilt from the event log (the SQLite materialised view truncates tool results at 221 chars; the event log is the complete record); missing results are filled empty and orphan/duplicate results are counted. Events dedupe by seq **and** eventId independently (either non-empty identifier already seen is a repeat; seq 0 never claims the seq key); events a bad shard mixed in from **another thread** or a **different protocolVersion** are skipped and counted in `skipped` instead of folding into the session; `tool_result` failure now also reads a `status` vocabulary (error/failed/cancelled/refused/denied) besides `isError`/`error`. A turn that hits the next `turn.started` or EOF without `turn.finished` is marked `aborted` and reported via `truncatedTurns` (separate from explicit `status≠completed` in `nonCompletedTurns`); declared `tool_call`s with no `tool_result` are reported via `missingToolOutputs` (the host still fills an empty result to keep tool pairing); each `done` event's `metadata.model` / `usage` is attributed to its own step, and the session-level model uses the first declared event model rather than the last. The default data roots list three candidate layouts under the base directory — `<base>/conversation-events`, `<base>/data/conversation-events`, `<base>/runtime/data/conversation-events` — where base is an absolute `OFFICE_CLAW_DATA_DIR` or `~/.office-claw` (qoder-style multi-root; missing candidates are skipped), so pointing `OFFICE_CLAW_DATA_DIR` straight at a portable install's `data` dir also works; otherwise pass the portable root explicitly via `path`. Accepts a thread directory, a shard file, or the whole data root. The store has no compaction records, so it does not declare `fullHistory`.
+
 ## [0.27.3] - 2026-12-27
 
 [中文](#cn-0.27.3) | [English](#en-0.27.3)

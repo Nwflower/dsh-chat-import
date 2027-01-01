@@ -53,11 +53,12 @@
 | `dsh` | DSH V0-V3 session logs session[.vN].jsonl[.zstd] ($DSH_HOME/sessions) |
 | `dsh4` | DSH V4+ session logs session.v4.jsonl[.zstd] ($DSH_HOME/sessions) |
 | `cherrystudio` | Cherry Studio Claude-format JSONL (<app data>/CherryStudio/Data/Agents/.claude/projects) |
+| `officeace` | OfficeAce session journal (conversation-events under <base>/runtime/data or <base>/data; base = ~/.office-claw or $OFFICE_CLAW_DATA_DIR; portable <install>/data needs an explicit path) |
 | `local-jsonl` | Any local session file/dir — .jsonl/.jsonl.zstd/.json/.dshbundle.json; three-level auto-detect, parseFormat forces a parser |
 
 `local-jsonl` 本身不是来源，而是没有来源认领这个文件时的兜底入口。它会自动识别 `dsh` /
 `claude` / `codex` / `cursor` / `reasonix` / `pi` / `openclaw` / `jcode` / `hermes` / `qoder` / `vibe` /
-`codearts` / `codebuddy` / `cherrystudio` / `copilot-vscode` / `copilot-cli` / `generic`，判据依次是内容标记、路径提示、解析器试跑；识别
+`codearts` / `codebuddy` / `cherrystudio` / `officeace` / `copilot-vscode` / `copilot-cli` / `generic`，判据依次是内容标记、路径提示、解析器试跑；识别
 错了就用 `parseFormat` 强制指定。
 
 `doubao` 读的是豆包桌面版的 Chromium IndexedDB。它的会话列表在服务端，本地只为「客户端最近
@@ -169,6 +170,18 @@ Codex 0.167+ 把已结束的历史会话压缩为 `rollout-*.jsonl.zst`，只有
 （带 `apiBlockIndex` 或无索引的互异单块 thinking / 正文 / 并行工具调用）按块分桶去重后
 按顺序拼回完整回复，避免丢正文或并行工具调用。折叠丢弃的冗余快照通过
 `collapsedSnapshots` 与 `collapsedChars` 上报。
+
+## OfficeAce
+
+`officeace` 读取 OfficeAce 的会话日志：`<数据根>/conversation-events/<sha256(threadId)>/thread.json` 与一个或
+多个 `<lo>-<hi>.json` 事件分片（JSON 数组，元素是 `conversation.event` 记录）。数据根在便携安装下是
+`<安装目录>/data`；不传 `path` 时，默认发现对基准目录（绝对 `OFFICE_CLAW_DATA_DIR`，缺省
+`~/.office-claw`）并列扫三个候选根：`<base>/conversation-events`、`<base>/data/conversation-events`、
+`<base>/runtime/data/conversation-events`（不存在的候选自动跳过）。
+线程元数据（标题、cwd、创建时间、模型）读同级的 `storage.sqlite`（`oc_kv_hash` 表，键
+`office-claw:thread:<threadId>`）；库缺失时标题回退首条提问。用户提问、流式正文与思考增量、工具入参与
+完整工具结果（SQLite 物化视图把结果截断到 221 字符）都从事件日志重建。可以传线程目录、分片文件或整个
+数据根。该存储没有压缩记录，因此不声明 `fullHistory`。
 
 ## 相关
 

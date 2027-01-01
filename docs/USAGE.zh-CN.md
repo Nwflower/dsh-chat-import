@@ -337,3 +337,5 @@ dsh web 的左侧栏底部只有一个「导入会话」入口：**导入会话*
 - **将本插件工具显式注入对话上下文（默认开）** —— 关闭后不再向对话内的 Agent 注入本插件的 12 个工具（约省 2.8k 上下文）。导入、导出、发现、撤回这些操作仍可通过 GUI 的「导入会话」面板与斜杠命令完成。
 
 **工具常驻成本**：`import_chat` 的 schema 只带一次调用需要的东西——format 枚举、必填的 `path`，以及「默认值会改变结果」的那几个参数各一行说明。这部分约 0.7k tokens，此前约 1.6k；技能目录自己多出一行，约 46 tokens，所以精简档每轮净省约 0.9k。29 个来源的 path 形状表、完整参数详解与重导规则都在 [IMPORT-GUIDE.zh-CN.md](IMPORT-GUIDE.zh-CN.md)，并注册为宿主运行时 skill **`dsh-chat-import-usage`**：Agent 在真要导入之前加载一次，而不是每轮请求都为它付费。其余 11 个工具在「全量」档是同一笔账。schema 与指南的一致性有两道测试守着：`test/import-guide.test.mjs` 要求指南的来源表与代码逐字一致；`test/tools-injection.test.mjs` 设了常驻 payload 上限，挡住说明重新长回 schema。
+
+`format: "officeace"` 读取 OfficeAce 的 `conversation-events/<sha256(threadId)>/<lo>-<hi>.json` 事件分片与同级 `storage.sqlite` 元数据（标题、cwd、时间）；默认发现对 `~/.office-claw`（或绝对 `OFFICE_CLAW_DATA_DIR`）并列扫三个候选根：`conversation-events`、`data/conversation-events`、`runtime/data/conversation-events`；便携安装在这些基准之外仍需显式传 `data` 根。`path` 也可直接给线程目录或单个分片文件。
